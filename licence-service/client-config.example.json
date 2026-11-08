@@ -1,0 +1,5 @@
+{
+  "version": 1,
+  "endpoint": "https://YOUR_WORKER.YOUR_SUBDOMAIN.workers.dev/v1/validate",
+  "publicKeySpki": "RESTORE_PUBLIC_VERIFICATION_KEY_FROM_SECURE_BACKUP"
+}

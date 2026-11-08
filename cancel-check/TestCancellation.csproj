@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType><TargetFramework>net10.0</TargetFramework>
+    <StartupObject>TestCancellation</StartupObject><ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../launcher/Program.cs" Link="Program.cs" />
+    <Compile Include="../fixture-launcher/BuildInfo.cs" Link="BuildInfo.cs" />
+    <EmbeddedResource Include="../fixture-launcher/payload.bin" LogicalName="Loa.Payload" />
+  </ItemGroup>
+</Project>

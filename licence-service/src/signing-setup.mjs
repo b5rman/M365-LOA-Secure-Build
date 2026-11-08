@@ -1,0 +1,1 @@
+export function assertNewSigningSecret(run){const secrets=JSON.parse(run(['secret','list']));if(!Array.isArray(secrets))throw Error('Cannot verify remote signing-secret inventory.');if(secrets.some(secret=>secret.name==='SIGNING_JWK'))throw Error('Remote signing secret already exists. Recover client-config.json; do not overwrite it. Rotation requires a separate migration.');}

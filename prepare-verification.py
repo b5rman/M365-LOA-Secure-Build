@@ -1,0 +1,82 @@
+from pathlib import Path
+import re,shutil
+ROOT=Path(__file__).resolve().parent
+s=(ROOT/'verify-reports.ps1').read_text(encoding='utf-8-sig')
+start=s.index('$entryText =')
+prefix='''param([string]$PackageRoot = (Join-Path $PSScriptRoot 'memory-report-runtime'))
+$ErrorActionPreference='Stop'
+. "$PSScriptRoot/test-memory-load.ps1" -RuntimeRoot $PackageRoot
+$verificationRoot=Join-Path $PSScriptRoot ('memory-verification-'+[guid]::NewGuid().ToString('N').Substring(0,8))
+[IO.Directory]::CreateDirectory($verificationRoot)|Out-Null
+$parsed=0
+foreach($name in $global:LoaMemoryFiles.Keys | Where-Object {$_ -match '\\.ps(m|d)?1$'}) {
+    $null=Get-LoaMemoryScript $name
+    $parsed++
+}
+'''
+s=prefix+s[start:]
+s=s.replace('$entryText = Get-Content -LiteralPath "$PackageRoot/Invoke-M365LOA.ps1" -Raw',"$entryText = Get-LoaMemoryText 'Invoke-M365LOA.ps1'")
+s=s.replace('SkuPrices = $skuData.MonthlyPrices.Count','SkuPrices = $sku.MonthlyPrices.Count')
+s=s.replace('LiveTenantCalled = $false','LiveTenantCalled = $false\n    ProprietaryScriptsExtracted = @(Get-ChildItem $PackageRoot -Recurse -File | Where-Object Extension -In \'.ps1\',\'.psm1\',\'.psd1\').Count')
+(ROOT/'verify-memory-reports.ps1').write_text(s,encoding='utf-8')
+native_prefix='''param([string]$OutputFolder=(Join-Path $env:LOA_DISTRIBUTION_ROOT 'fixture-output'))
+$ErrorActionPreference='Stop'
+$PackageRoot=$global:LoaMemoryRoot
+$verificationRoot=$OutputFolder
+[IO.Directory]::CreateDirectory($verificationRoot)|Out-Null
+foreach($moduleName in @('Helpers','ScenarioEngine','UserContext','OutputWriter','ExcelWriter','SummaryEngine')) {Import-LoaMemoryModule "modules/$moduleName.psm1"}
+$scenarios=@(Import-Scenarios -Path (Join-Path $PackageRoot 'scenarios'))
+if($scenarios.Count -ne 71){throw 'Scenario count mismatch'}
+$sku=Initialize-SkuData -ScriptRoot $PackageRoot
+$parsed=0
+foreach($name in $global:LoaMemoryFiles.Keys | Where-Object {$_ -match '\\.ps(m|d)?1$'}) {$null=Get-LoaMemoryScript $name;$parsed++}
+'''
+native=native_prefix+s[s.index('$entryText ='):]
+native=native.replace("$entryText = Get-LoaMemoryText 'Invoke-M365LOA.ps1'","$entryText = Get-LoaMemoryText 'verification/original-entry.ps1'")
+native=native.replace("$jsFile = Join-Path $verificationRoot", "$jsFile = Join-Path $verificationRoot")
+(ROOT/'report-fixture-entry.ps1').write_text(native,encoding='utf-8')
+tests=ROOT/'scenario-tests'
+tests.mkdir(exist_ok=True)
+reference=ROOT/'test-reference'
+shutil.copytree(ROOT/'runtime-source',reference,dirs_exist_ok=True)
+(reference/'tests').mkdir(exist_ok=True)
+for helper in Path(r'D:\M365-LOA-v2\tests').glob('*.psm1'):
+    shutil.copy2(helper,reference/'tests'/helper.name)
+shutil.copy2(Path(r'D:\M365-LOA-v2\tools\Measure-AssessmentText.ps1'),reference/'tools/Measure-AssessmentText.ps1')
+for name in ('Classes.Tests.ps1','Scenarios.Tests.ps1','ScenarioEngine.Tests.ps1'):
+    source=(Path(r'D:\M365-LOA-v2\tests')/name).read_text(encoding='utf-8-sig')
+    (reference/'tests'/name).write_text(source,encoding='utf-8')
+    source=re.sub(r'(?m)^using module[^\n]+\n','',source)
+    source=re.sub(r'(?m)^(\s*)Import-Module "\$PSScriptRoot\\\.\.\\modules\\([^"\\]+\.psm1)"[^\n]*$',lambda m:m[1]+"Import-LoaMemoryModule 'modules/"+m[2]+"'",source)
+    source=source.replace('$PSScriptRoot','$global:LoaReferenceTestsRoot')
+    if name=='ScenarioEngine.Tests.ps1':
+        anchor="    }\n\n    It 'Loads valid scenarios sorted by Priority'"
+        assert source.count(anchor)==1
+        addition='''        # Adapt filesystem fixtures to the new package-backed loader contract.
+        $script:savedMemoryFiles=$global:LoaMemoryFiles
+        $script:savedMemoryScripts=$global:LoaMemoryScripts
+        $global:LoaMemoryFiles=@{}
+        $global:LoaMemoryScripts=@{}
+        foreach($file in Get-ChildItem $tempDir -Filter '*.ps1') {
+            $global:LoaMemoryFiles['scenarios/'+$file.Name]=[IO.File]::ReadAllBytes($file.FullName)
+        }
+    }
+    AfterAll {
+        $global:LoaMemoryFiles=$script:savedMemoryFiles
+        $global:LoaMemoryScripts=$script:savedMemoryScripts
+    }
+
+    It 'Loads valid scenarios sorted by Priority' '''
+        source=source.replace(anchor,addition.rstrip())
+        old="""    It 'Throws on non-existent directory' {
+        { Import-Scenarios -Path 'C:\\does\\not\\exist' } | Should -Throw
+    }"""
+        new="""    It 'Throws when the package has no scenarios' {
+        $saved=$global:LoaMemoryFiles
+        try { $global:LoaMemoryFiles=@{}; { Import-Scenarios -Path $tempDir } | Should -Throw }
+        finally {$global:LoaMemoryFiles=$saved}
+    }"""
+        assert old in source
+        source=source.replace(old,new)
+    (tests/name).write_text(source,encoding='utf-8')
+print('Prepared isolated report and scenario checks')

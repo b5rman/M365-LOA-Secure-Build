@@ -1,0 +1,19 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "loa-licence-service",
+  "main": "src/worker.mjs",
+  "compatibility_date": "2026-11-07",
+  "account_id": "YOUR_CLOUDFLARE_ACCOUNT_ID",
+  "workers_dev": true,
+  "preview_urls": false,
+  "observability": {
+    "enabled": false
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "loa-licences",
+      "database_id": "YOUR_D1_DATABASE_ID"
+    }
+  ]
+}

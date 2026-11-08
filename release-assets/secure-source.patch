@@ -1,0 +1,1228 @@
+--- a/Invoke-M365LOA.ps1
++++ b/Invoke-M365LOA.ps1
+@@ -1,4 +1,6 @@
+ using module .\modules\Classes.psm1
++
++# Developed entirely by Bruno Vijverman.
+ 
+ <#
+ .SYNOPSIS
+@@ -18,10 +20,10 @@
+       6. Per-User Context Build    (modules/UserContext.psm1)
+       7. Scenario Evaluation       (modules/ScenarioEngine.psm1)
+       8. Output Generation         (modules/OutputWriter.psm1, modules/SummaryEngine.psm1)
+-      9. Post-processors           (M365-Heatmap.ps1, M365-SummaryXLS.ps1 - optional)
++      9. Customer deliverables     (heatmap HTML, assessment XLSX and remediation HTML)
+ 
+ .PARAMETER OutputFolder
+-    Directory for output files. Defaults to the output folder beside this script.
++    Root for per-run working/ and deliverables/ folders. Defaults to the output folder beside this script.
+ .PARAMETER ReportPeriod
+     Graph usage report period: D7, D30, D90, D180. Default: D90.
+ .PARAMETER InactiveSignInDays
+@@ -39,7 +41,7 @@
+     Skip the Purview unified audit log collection (Power Apps, Power Automate and Copilot activity, read through Graph audit search).
+     With this switch no audit search is submitted and the audit-log columns of the CSV stay blank (unread).
+ .PARAMETER AuditLogWaitMinutes
+-    Minutes the drain at the end of stage 3 may spend reading the audit log searches, 1 to 180. No new request starts after that limit; a request already running can end later. Default: 15.
++    Minutes the drain at the end of stage 3 may spend reading the audit log searches, 1 to 180. No new request starts after that limit; a request already running can end later. Default: 30.
+ .PARAMETER AuditLogMaxInFlight
+     Most audit log searches submitted at once, 1 to 50. Microsoft's baseline is at least 50 queued or running searches per tenant, shared with other applications, and the default stays below it. Default: 40.
+ .PARAMETER PowerPlatformAuditCoverageConfirmed
+@@ -71,7 +73,7 @@
+ 
+ [CmdletBinding()]
+ param(
+-    [string]$OutputFolder = (Join-Path $PSScriptRoot 'output'),
++    [string]$OutputFolder = (Join-Path $(if ($env:LOA_DISTRIBUTION_ROOT) { $env:LOA_DISTRIBUTION_ROOT } else { $PSScriptRoot }) 'output'),
+     [ValidateSet('D7','D30','D90','D180')]
+     [string]$ReportPeriod = 'D90',
+     [ValidateRange(1, 365)]   # 0/negative would flag every user as dormant
+@@ -92,7 +94,7 @@
+     # after the connection and drained after the sign-in stage. The two numbers carry the module's own ranges.
+     [switch]$SkipAuditLog,
+     [ValidateRange(1, 180)]
+-    [int]$AuditLogWaitMinutes = 15,
++    [int]$AuditLogWaitMinutes = 30,
+     [ValidateRange(1, 50)]
+     [int]$AuditLogMaxInFlight = 40,
+     # The operator's statement that the customer confirmed every relevant production environment logs to Purview for the window: the one fact the
+@@ -266,12 +268,32 @@
+ # ==============================================================================
+ # STAGE 1: INITIALIZATION
+ # ==============================================================================
++# Distribution output setup: fail before authentication if the customer workbook cannot be built.
++if (-not (Get-Module -ListAvailable -Name ImportExcel)) {
++    throw 'ImportExcel is required. Install it with: Install-Module ImportExcel -Scope CurrentUser'
++}
++Import-Module ImportExcel -ErrorAction Stop -DisableNameChecking
++foreach ($reportScript in @('M365-Heatmap.ps1', 'M365-SummaryXLS.ps1', 'M365-RemediationPlan.ps1')) {
++    if (-not (Test-Path -LiteralPath (Join-Path $PSScriptRoot "postprocess/$reportScript") -PathType Leaf)) {
++        throw "The distribution is incomplete: postprocess/$reportScript is missing."
++    }
++}
++# A unique directory prevents the post-processors from selecting another run's input or output.
++$runId = '{0}_{1}' -f (Get-Date -Format 'yyyyMMdd_HHmmss'), ([guid]::NewGuid().ToString('N').Substring(0, 8))
++$runFolder = Join-Path ($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputFolder)) $runId
++$deliverablesFolder = Join-Path $runFolder 'deliverables'
++$OutputFolder = Join-Path $runFolder 'working'
++[System.IO.Directory]::CreateDirectory($OutputFolder) | Out-Null
++[System.IO.Directory]::CreateDirectory($deliverablesFolder) | Out-Null
++$deliverableErrors = [System.Collections.Generic.List[string]]::new()
++# End distribution output setup.
++
+ $ts = Get-Date -Format 'yyyyMMdd_HHmmss'
+ $logFile = Initialize-LogFile -OutputFolder $OutputFolder -VerboseLog:$VerboseLog
+ Write-Log "Parameters: ReportPeriod=$ReportPeriod, InactiveSignInDays=$InactiveSignInDays, SkipEXO=$SkipEXO, SkipPbiActivity=$SkipPbiActivity, VerboseLog=$VerboseLog"
+ 
+ Write-Host "`nM365 License Optimization Audit" -ForegroundColor Cyan
+-Write-Host "===========================================" -ForegroundColor DarkGray
++Write-Verbose -Message "==========================================="
+ 
+ # -- Load SKU reference data --
+ $SkuData = Initialize-SkuData -ScriptRoot $PSScriptRoot
+@@ -284,7 +306,7 @@
+ foreach ($sf in Get-ChildItem "$PSScriptRoot\scenarios\*.ps1") {
+     $subScenarioCount += @(Select-String -Path $sf.FullName -Pattern '\.Tag\s*=' -AllMatches | ForEach-Object { $_.Matches } | ForEach-Object { $_.Value }).Count
+ }
+-Write-Host "  Scenarios: $($LoadedScenarios.Count) loaded ($subScenarioCount sub-scenarios)" -ForegroundColor Gray
++Write-Verbose -Message "  Scenarios: $($LoadedScenarios.Count) loaded ($subScenarioCount sub-scenarios)"
+ 
+ # ==============================================================================
+ # STAGE 2: AUTHENTICATION
+@@ -347,6 +369,7 @@
+     Write-Log "Operator asserted -PowerPlatformAuditCoverageConfirmed: the customer confirmed that every relevant production environment logs to Purview for the audit window"
+ }
+ if (-not $SkipAuditLog) {
++    Write-Host "`n[*] Preparing audit-log searches (period=$ReportPeriod); this can take a few minutes ..." -ForegroundColor Cyan
+     $AuditLogIngestion = Get-UnifiedAuditLogIngestionState -ExoConnected $ConnectionState.ExoConnected -SkippedWarnings $SkippedWarnings
+     $AuditLogHandle = Start-AuditLogQueries -ReportPeriod $ReportPeriod -Now ([datetime]::UtcNow) -IngestionEnabled $AuditLogIngestion -MaxInFlight $AuditLogMaxInFlight -SkippedWarnings $SkippedWarnings
+ } else {
+@@ -1223,7 +1246,7 @@
+ $sw.Stop()
+ $elapsed = $sw.Elapsed.TotalSeconds
+ $_skipNote = if ($userSkipCount -gt 0) { ", $userSkipCount skipped (deleted/not in inventory)" } else { "" }
+-Write-Host "  $($userRows.Count) users analyzed ($recCount recommendations$_skipNote) in $([math]::Round($elapsed, 1))s" -ForegroundColor Green
++Write-Verbose -Message "  $($userRows.Count) users analyzed ($recCount recommendations$_skipNote) in $([math]::Round($elapsed, 1))s"
+ Write-Log "[9/12] Per-user analysis complete: $($userRows.Count) users, $recCount recommendations$_skipNote, $([math]::Round($elapsed, 1))s"
+ 
+ # ==============================================================================
+@@ -1248,21 +1271,21 @@
+ # 5b. SKU Inventory CSV
+ if ($SkuInventoryData.SubscribedSkus) {
+     Export-SkuInventoryCsv -SubscribedSkus $SkuInventoryData.SubscribedSkus `
+-        -SkuInventoryData $SkuInventoryData -OutputFolder $OutputFolder -Timestamp $ts
++        -SkuInventoryData $SkuInventoryData -OutputFolder $OutputFolder -Timestamp $ts | Out-Null
+ }
+ 
+ # 5c. License Groups CSV
+ if ($SkuInventoryData.GroupLicenseInventory -and $SkuInventoryData.GroupLicenseInventory.Count -gt 0) {
+     Export-LicenseGroupsCsv -GroupInventory @($SkuInventoryData.GroupLicenseInventory) `
+-        -OutputFolder $OutputFolder -Timestamp $ts
++        -OutputFolder $OutputFolder -Timestamp $ts | Out-Null
+ }
+ 
+ # 5d. Service Plan Detail CSV
+-Export-ServicePlanDetailCsv -SkuInventoryData $SkuInventoryData -OutputFolder $OutputFolder -Timestamp $ts
++Export-ServicePlanDetailCsv -SkuInventoryData $SkuInventoryData -OutputFolder $OutputFolder -Timestamp $ts | Out-Null
+ 
+ # 5d-bis. Copilot Adoption Trend CSV (tenant-level, only written when the trend
+ # collection succeeded and returned at least one day of data)
+-Export-CopilotTrendCsv -TrendRows @($Reports.copilotTrend) -OutputFolder $OutputFolder -Timestamp $ts
++Export-CopilotTrendCsv -TrendRows @($Reports.copilotTrend) -OutputFolder $OutputFolder -Timestamp $ts | Out-Null
+ 
+ # 5e. Executive Summary CSV
+ Write-Host "`n[11/12] Generating executive summary ..." -ForegroundColor Cyan
+@@ -1354,34 +1377,17 @@
+     -PbiGuestConsumerCount $_pbiGuestConsumers `
+     -CopilotAuditState $_cpAudit.State -CopilotAuditReason $_cpAudit.Reason -CopilotAuditWindow $_cpAudit.Window `
+     -PbiCapacityCandidateCount $_pbiCapacityCandidates -PbiQualifyingCapacityState $_pbiCapacityState
+-Export-ExecutiveSummaryCsv -SummaryRows $summaryRows -OutputFolder $OutputFolder -Timestamp $ts
+-
+-# 5f. Optimization Summary Text (narrative for Assessment Doc)
+-Export-OptimizationSummaryText -UserRows $userRows -SummaryRows $summaryRows `
+-    -OutputFolder $OutputFolder -TenantDisplayName $tenantDisplayName `
+-    -ReportPeriod $ReportPeriod -InactiveSignInDays $InactiveSignInDays -Timestamp $ts `
+-    -SkuInventoryData $SkuInventoryData -SubscribedSkus @($SkuInventoryData.SubscribedSkus) `
+-    -SkippedWarnings $SkippedWarnings `
+-    -AtpSpoTeamsOdbEnabled ($TenantContext.AtpSpoTeamsOdbEnabled -eq $true) `
+-    -AtpPolicyLoaded ($TenantContext.AtpPolicyLoaded -eq $true) `
+-    -SpoAccessNoMdoCount $exSpoNoMdoCount `
+-    -MdoScopedSharedCount $exMdoScopedSharedCount `
+-    -MdoUnassignedUnits $exMdoUnassignedUnits `
+-    -PurviewDlpCount $_pvDlp -PurviewLabelCount $_pvLabels -PurviewRetentionCount $_pvRetention `
+-    -PbiGuestConsumerCount $_pbiGuestConsumers `
+-    -CopilotAuditState $_cpAudit.State -CopilotAuditReason $_cpAudit.Reason -CopilotAuditWindow $_cpAudit.Window `
+-    -PbiCapacityCandidateCount $_pbiCapacityCandidates -PbiQualifyingCapacityState $_pbiCapacityState
+-
+-# ==============================================================================
++Export-ExecutiveSummaryCsv -SummaryRows $summaryRows -OutputFolder $OutputFolder -Timestamp $ts | Out-Null
++
+ # 5g. Delta Report (if prior report specified)
+ if ($PriorReportPath) {
+     Export-DeltaReport -PriorReportPath $PriorReportPath -CurrentRows $userRows `
+-        -OutputFolder $OutputFolder -Timestamp $ts
++        -OutputFolder $OutputFolder -Timestamp $ts | Out-Null
+ }
+ 
+ # STAGE 6: POST-PROCESSORS (optional)
+ # ==============================================================================
+-Write-Host "`n[12/12] Post-processing ..." -ForegroundColor Cyan
++Write-Host "`n[12/12] Creating customer reports ..." -ForegroundColor Cyan
+ 
+ # XLSX workbook
+ $_skuCsvPath   = Join-Path $OutputFolder "M365_SkuInventory_$ts.csv"
+@@ -1399,72 +1405,61 @@
+     -OutputFolder          $OutputFolder `
+     -Timestamp             $ts | Out-Null
+ 
+-# Heatmap HTML
++# Customer deliverables. Each renderer writes to this run's working folder first.
++# Only a completed file is moved into deliverables; failures are reported after session cleanup.
+ if (-not $NoHeatmap) {
+-    $heatmapScript = Join-Path $PSScriptRoot "postprocess\M365-Heatmap.ps1"
+-    if (Test-Path $heatmapScript) {
+-        Write-Host "  Generating heatmap dashboard ..." -ForegroundColor DarkGreen
+-        try {
+-            & $heatmapScript -OutputFolder $OutputFolder -ReportPeriod $ReportPeriod
+-            Write-Log "Heatmap generated successfully"
+-        } catch {
+-            Write-Log "Heatmap generation failed" -Level WARN -ErrorRecord $_
+-            Write-Warning "  Heatmap generation failed: $($_.Exception.Message)"
+-        }
+-    }
+-}
+-
+-# Customer-facing XLSX (post-processed copy)
+-$summaryXlsScript = Join-Path $PSScriptRoot "postprocess\M365-SummaryXLS.ps1"
+-if (Test-Path $summaryXlsScript) {
+-    Write-Host "  Generating customer-facing XLSX ..." -ForegroundColor DarkGreen
+     try {
+-        & $summaryXlsScript -OutputFolder $OutputFolder
+-        Write-Log "Customer-facing XLSX generated successfully"
++        Write-Verbose -Message "  Generating heatmap dashboard ..."
++        $heatmapPath = Join-Path $OutputFolder "M365_OptimizationHeatmap_$ts.html"
++        & (Join-Path $PSScriptRoot 'postprocess/M365-Heatmap.ps1') `
++            -OutputFolder $OutputFolder -ReportCsv $mainCsvPath `
++            -SummaryCsv (Join-Path $OutputFolder "M365_ExecutiveSummary_$ts.csv") `
++            -HtmlOutput $heatmapPath -ReportPeriod $ReportPeriod -ErrorAction Stop
++        if (-not (Test-Path -LiteralPath $heatmapPath -PathType Leaf) -or
++            (Get-Item -LiteralPath $heatmapPath).Length -eq 0) {
++            throw 'The heatmap generator did not produce a completed HTML file.'
++        }
++        Move-Item -LiteralPath $heatmapPath -Destination $deliverablesFolder -ErrorAction Stop
++        Write-Log 'Heatmap generated successfully'
+     } catch {
+-        Write-Log "Customer-facing XLSX generation failed" -Level WARN -ErrorRecord $_
+-        Write-Warning "  Customer-facing XLSX failed: $($_.Exception.Message)"
+-    }
+-}
+-
+-# Assessment Word document
+-$assessmentDocScript = Join-Path $PSScriptRoot "postprocess\M365-AssessmentDoc.ps1"
+-if (Test-Path $assessmentDocScript) {
+-    Write-Host "  Generating assessment Word document ..." -ForegroundColor DarkGreen
+-    try {
+-        & $assessmentDocScript -OutputFolder $OutputFolder -CustomerName $tenantDisplayName
+-        Write-Log "Assessment document generated successfully"
+-    } catch {
+-        Write-Log "Assessment document generation failed" -Level WARN -ErrorRecord $_
+-        Write-Warning "  Assessment document failed: $($_.Exception.Message)"
+-    }
+-}
+-
+-# Remediation plan dashboard (standalone deliverable -- spec 2026-06-12)
+-$remediationScript = Join-Path $PSScriptRoot "postprocess\M365-RemediationPlan.ps1"
+-if (Test-Path $remediationScript) {
+-    Write-Host "  Generating remediation plan dashboard ..." -ForegroundColor DarkGreen
+-    try {
+-        & $remediationScript -OutputFolder $OutputFolder -TenantName $tenantDisplayName
+-        Write-Log "Remediation plan dashboard generated successfully"
+-    } catch {
+-        Write-Log "Remediation plan generation failed" -Level WARN -ErrorRecord $_
+-        Write-Warning "  Remediation plan generation failed: $($_.Exception.Message)"
+-    }
+-}
+-
+-# Remediation proposal document (standalone deliverable -- spec 2026-06-12)
+-$remediationDocScript = Join-Path $PSScriptRoot "postprocess\M365-RemediationDoc.ps1"
+-if (Test-Path $remediationDocScript) {
+-    Write-Host "  Generating remediation proposal document ..." -ForegroundColor DarkGreen
+-    try {
+-        & $remediationDocScript -OutputFolder $OutputFolder -CustomerName $tenantDisplayName
+-        Write-Log "Remediation proposal document generated successfully"
+-    } catch {
+-        Write-Log "Remediation proposal generation failed" -Level WARN -ErrorRecord $_
+-        Write-Warning "  Remediation proposal generation failed: $($_.Exception.Message)"
+-    }
+-}
++        $deliverableErrors.Add("Heatmap: $($_.Exception.Message)")
++        Write-Log 'Heatmap generation failed' -Level WARN -ErrorRecord $_
++        Write-Warning "  Heatmap generation failed: $($_.Exception.Message)"
++    }
++}
++
++try {
++    Write-Verbose -Message "  Generating customer-facing XLSX ..."
++    $sourceWorkbook = Join-Path $OutputFolder "M365_LicenseOptimization_$ts.xlsx"
++    if (-not (Test-Path -LiteralPath $sourceWorkbook -PathType Leaf)) {
++        throw 'The detailed workbook was not generated; the customer workbook cannot be built.'
++    }
++    & (Join-Path $PSScriptRoot 'postprocess/M365-SummaryXLS.ps1') -OutputFolder $OutputFolder -ErrorAction Stop
++    $customerWorkbooks = @(Get-ChildItem -LiteralPath $OutputFolder -Filter 'M365_LicenseAssessment_*.xlsx' -File)
++    if ($customerWorkbooks.Count -ne 1 -or $customerWorkbooks[0].Length -eq 0) {
++        throw 'The customer workbook generator did not produce exactly one completed workbook.'
++    }
++    Move-Item -LiteralPath $customerWorkbooks[0].FullName -Destination $deliverablesFolder -ErrorAction Stop
++    Write-Log 'Customer-facing XLSX generated successfully'
++} catch {
++    $deliverableErrors.Add("Customer Excel: $($_.Exception.Message)")
++    Write-Log 'Customer-facing XLSX generation failed' -Level WARN -ErrorRecord $_
++    Write-Warning "  Customer-facing XLSX failed: $($_.Exception.Message)"
++}
++try {
++    & (Join-Path $PSScriptRoot 'postprocess/M365-RemediationPlan.ps1') -OutputFolder $OutputFolder -ReportCsv $mainCsvPath -TenantName $tenantDisplayName -ErrorAction Stop
++    $remediationPath = Join-Path $OutputFolder "M365_RemediationPlan_$ts.html"
++    if (-not (Test-Path -LiteralPath $remediationPath -PathType Leaf) -or (Get-Item -LiteralPath $remediationPath).Length -eq 0) {
++        throw 'The remediation generator did not produce a completed HTML file.'
++    }
++    Move-Item -LiteralPath $remediationPath -Destination $deliverablesFolder -ErrorAction Stop
++    Write-Log 'Remediation dashboard generated successfully'
++} catch {
++    $deliverableErrors.Add("Remediation HTML: $($_.Exception.Message)")
++    Write-Log 'Remediation dashboard generation failed' -Level WARN -ErrorRecord $_
++    Write-Warning "  Remediation dashboard failed: $($_.Exception.Message)"
++}
++# End customer deliverables.
+ 
+ } catch {
+     # Closes the Stage 3-6 crash-safe privacy restore wrap opened after Stage 2 above.
+@@ -1523,17 +1518,25 @@
+     Disconnect-ExchangeOnline -Confirm:$false -ErrorAction SilentlyContinue | Out-Null
+ }
+ 
++# Report partial output only after the existing privacy restoration and session cleanup.
++if ($deliverableErrors.Count -gt 0) {
++    Write-Host "  Completed deliverables: $deliverablesFolder" -ForegroundColor Yellow
++    Write-Host "  Working files and log: $OutputFolder" -ForegroundColor Gray
++    throw ("Audit collected data, but report generation was incomplete: " + ($deliverableErrors -join '; '))
++}
++
+ $totalSavings = ($userRows | Measure-Object -Property 'Estimated Annual Savings (EUR)' -Sum).Sum
+ $licensedCount = @($userRows | Where-Object { $_.'Assigned Licenses' -ne '[UNLICENSED]' }).Count
+ 
+-Write-Host "`n===========================================" -ForegroundColor DarkGray
++Write-Verbose -Message "`n==========================================="
+ Write-Host "  M365 License Optimization Audit complete" -ForegroundColor Green
+-Write-Host "  Tenant: $tenantDisplayName" -ForegroundColor White
+-Write-Host "  Users: $($userRows.Count) analyzed ($licensedCount licensed)" -ForegroundColor White
+-Write-Host "  Potential savings: $([char]0x20AC)$([math]::Round($totalSavings, 2).ToString('N2'))/yr" -ForegroundColor Yellow
+-Write-Host "  Output: $OutputFolder" -ForegroundColor Gray
+-if ($logFile) { Write-Host "  Log: $logFile" -ForegroundColor DarkGray }
+-Write-Host "===========================================" -ForegroundColor DarkGray
++Write-Verbose -Message "  Tenant: $tenantDisplayName"
++Write-Verbose -Message "  Users: $($userRows.Count) analyzed ($licensedCount licensed)"
++Write-Verbose -Message "  Potential savings: $([char]0x20AC)$([math]::Round($totalSavings, 2).ToString('N2'))/yr"
++Write-Host "  Reports saved to: $deliverablesFolder" -ForegroundColor Gray
++Write-Verbose -Message "  Working files: $OutputFolder"
++if ($logFile) { Write-Verbose -Message "  Log: $logFile" }
++Write-Verbose -Message "==========================================="
+ 
+ Write-Log "==========================================="
+ Write-Log "Run complete: $($userRows.Count) users, $licensedCount licensed, savings=$([char]0x20AC)$([math]::Round($totalSavings, 2).ToString('N2'))"
+--- a/modules/ComplianceCollection.psm1
++++ b/modules/ComplianceCollection.psm1
+@@ -120,7 +120,7 @@
+         Connect-IPPSSession -AppId $appId -CertificateThumbPrint $certThumb `
+             -Organization $orgDomain -ShowBanner:$false -WarningAction SilentlyContinue
+         $scConnected = $true
+-        Write-Host "  S&C connected" -ForegroundColor Green
++        Write-Verbose -Message "  S&C connected"
+         Write-Log "Security & Compliance connected via cert auth (org: $orgDomain)"
+     } catch {
+         Write-Log "Security & Compliance connection failed (optional): $($_.Exception.Message)" -Level WARN
+@@ -442,7 +442,7 @@
+                 $dlpGroupsFailed++
+             }
+         }
+-        Write-Host "  DLP group resolution: $dlpGroupsResolved resolved, $dlpGroupsFailed failed, $dlpMembersAdded member entries added" -ForegroundColor $(if ($dlpGroupsFailed -eq 0) { 'Green' } else { 'Yellow' })
++        if ($dlpGroupsFailed -gt 0) { Write-Host "  DLP group resolution: $dlpGroupsResolved resolved, $dlpGroupsFailed failed, $dlpMembersAdded member entries added" -ForegroundColor $(if ($dlpGroupsFailed -eq 0) { 'Green' } else { 'Yellow' }) }
+     }
+     Write-Log "DLP per-user scope (after group resolution): $($dlpUserScope.Count) scoped identities"
+ 
+@@ -482,7 +482,7 @@
+ 
+     $hasAnyPurview = ($dlpPolicies.Count -gt 0 -or $labels.Count -gt 0 -or $retentionPolicies.Count -gt 0)
+ 
+-    Write-Host "  Compliance posture: $($dlpPolicies.Count) DLP policies, $($labels.Count) sensitivity labels, $($retentionPolicies.Count) retention policies" -ForegroundColor $(if ($hasAnyPurview) { 'Green' } else { 'Yellow' })
++    Write-Verbose -Message "  Compliance posture: $($dlpPolicies.Count) DLP policies, $($labels.Count) sensitivity labels, $($retentionPolicies.Count) retention policies"
+ 
+     return @{
+         Loaded                = $true
+--- a/modules/Connection.psm1
++++ b/modules/Connection.psm1
+@@ -90,7 +90,7 @@
+             Write-Host "  Install with: Install-Module ImportExcel -Scope CurrentUser" -ForegroundColor Yellow
+         }
+     } else {
+-        Write-Host "  Excel output disabled via -NoExcel switch." -ForegroundColor DarkGray
++        Write-Verbose -Message "  Excel output disabled via -NoExcel switch."
+     }
+ 
+     # ── Auto-detect LOA-Connection.json ──
+@@ -108,8 +108,8 @@
+                     $ClientId              = $cfg.ClientId
+                     $TenantId              = $cfg.TenantId
+                     $CertificateThumbprint = $cfg.CertificateThumbprint
+-                    Write-Host "  Auto-detected connection config: $cfgPath" -ForegroundColor Green
+-                    Write-Host "    Tenant: $TenantId  App: $ClientId" -ForegroundColor Gray
++                    Write-Verbose -Message "  Auto-detected connection config: $cfgPath"
++                    Write-Verbose -Message "    Tenant: $TenantId  App: $ClientId"
+                     break
+                 } catch {
+                     throw "LOA-Connection.json found at '$cfgPath' but could not be parsed: $($_.Exception.Message)"
+@@ -130,7 +130,7 @@
+         $importedCert = Import-PfxCertificate -FilePath $CertificatePath `
+             -CertStoreLocation Cert:\CurrentUser\My -Password $CertificatePassword -ErrorAction Stop
+         $CertificateThumbprint = $importedCert.Thumbprint
+-        Write-Host "  Certificate imported (thumbprint: $CertificateThumbprint)" -ForegroundColor Green
++        Write-Verbose -Message "  Certificate imported (thumbprint: $CertificateThumbprint)"
+     }
+ 
+     Write-Host "`n[1/12] Connecting to Microsoft Graph ..." -ForegroundColor Cyan
+@@ -139,7 +139,7 @@
+     Connect-MgGraph -ClientId $ClientId -TenantId $TenantId `
+                     -CertificateThumbprint $CertificateThumbprint -NoWelcome
+     $ctx = Get-MgContext
+-    Write-Host "  Connected via certificate auth  App: $ClientId  Tenant: $($ctx.TenantId)" -ForegroundColor Green
++    Write-Verbose -Message "  Connected via certificate auth  App: $ClientId  Tenant: $($ctx.TenantId)"
+ 
+     $tenantDisplayName = ""
+     try {
+@@ -147,6 +147,12 @@
+         if ($tenantDisplayName) { Write-Log "Tenant display name: $tenantDisplayName" }
+     } catch {
+         Write-Log "Could not fetch tenant display name: $($_.Exception.Message)" -Level WARN
++    }
++
++    if ($tenantDisplayName) {
++        Write-Host "  Connected tenant: $tenantDisplayName ($($ctx.TenantId))" -ForegroundColor Green
++    } else {
++        Write-Host "  Connected tenant ID: $($ctx.TenantId)" -ForegroundColor Green
+     }
+ 
+     $exoConnected = $false
+@@ -158,7 +164,7 @@
+             Connect-ExchangeOnline -AppId $ClientId -CertificateThumbprint $CertificateThumbprint `
+                                    -Organization $orgDomain -ShowBanner:$false
+             $exoConnected = $true
+-            Write-Host "  Exchange Online connected." -ForegroundColor Green
++            Write-Verbose -Message "  Exchange Online connected."
+         } catch {
+             Write-Log "Exchange Online connection failed" -Level ERROR -ErrorRecord $_
+             Write-Warning "  Could not connect to Exchange Online: $($_.Exception.Message)"
+@@ -187,7 +193,7 @@
+                     Write-Host "  Skipped - privacy setting not changed (user declined or -WhatIf)." -ForegroundColor DarkGray
+                 }
+             } else {
+-                Write-Host "  User data already visible." -ForegroundColor Green
++                Write-Verbose -Message "  User data already visible."
+             }
+         } catch {
+             Write-Log "Could not update privacy setting" -Level ERROR -ErrorRecord $_
+@@ -222,7 +228,7 @@
+         $body = @{ displayConcealedNames = $true } | ConvertTo-Json
+         Invoke-MgGraphRequest -Method PATCH -Uri "https://graph.microsoft.com/v1.0/admin/reportSettings" `
+             -Body $body -ContentType "application/json"
+-        Write-Host "  Report privacy setting restored." -ForegroundColor Green
++        Write-Verbose -Message "  Report privacy setting restored."
+         Write-Log "Report privacy setting restored (displayConcealedNames = true)"
+         return $true
+     } catch {
+--- a/modules/EntraCollection.psm1
++++ b/modules/EntraCollection.psm1
+@@ -100,7 +100,7 @@
+         }
+ 
+         $pimDataLoaded = $true
+-        Write-Host "  PIM eligible: $($lkpPimEligibleRoles.Count) user(s); Active: $($lkpPimActiveRoles.Count) user(s)." -ForegroundColor Green
++        Write-Verbose -Message "  PIM eligible: $($lkpPimEligibleRoles.Count) user(s); Active: $($lkpPimActiveRoles.Count) user(s)."
+     } catch {
+         Write-Log "PIM not available (requires Entra P2)" -Level WARN -ErrorRecord $_
+         Write-Host "  PIM not available (requires Entra ID P2) - skipping." -ForegroundColor DarkGray
+@@ -150,7 +150,7 @@
+             }
+         }
+         $adminRolesLoaded = $true
+-        Write-Host "  $($lkpAdminRoles.Count) user(s) with admin roles." -ForegroundColor Green
++        Write-Verbose -Message "  $($lkpAdminRoles.Count) user(s) with admin roles."
+     } catch {
+         Write-Log "Admin role assignments retrieval failed" -Level ERROR -ErrorRecord $_
+         Write-Warning "  Could not retrieve admin roles: $($_.Exception.Message)"
+@@ -285,9 +285,9 @@
+ 
+         $caDataLoaded = $true
+         if ($riskPolicyCount -gt 0 -or $caPolicyCount -gt 0) {
+-            Write-Host "  CA policies: $caPolicyCount general (P1), $riskPolicyCount risk-based (P2)." -ForegroundColor Green
++            Write-Verbose -Message "  CA policies: $caPolicyCount general (P1), $riskPolicyCount risk-based (P2)."
+         } else {
+-            Write-Host "  No enabled Conditional Access policies detected." -ForegroundColor DarkGray
++            Write-Verbose -Message "  No enabled Conditional Access policies detected."
+         }
+     } catch {
+         Write-Log "Conditional Access policies retrieval failed" -Level ERROR -ErrorRecord $_
+@@ -377,7 +377,7 @@
+             $mdUri = $mdPage['@odata.nextLink']
+         }
+         $managedDevicesLoaded = $true
+-        Write-Host "  $mdTotal managed device(s) across $($lkpManagedDeviceCount.Count) user(s)." -ForegroundColor Green
++        Write-Verbose -Message "  $mdTotal managed device(s) across $($lkpManagedDeviceCount.Count) user(s)."
+     } catch {
+         Write-Log "Intune managed devices retrieval failed" -Level WARN -ErrorRecord $_
+         Write-Warning "  Could not retrieve managed devices: $($_.Exception.Message)"
+--- a/modules/ExcelWriter.psm1
++++ b/modules/ExcelWriter.psm1
+@@ -163,15 +163,15 @@
+     $xlsxUserRows = @($UserRows | Select-Object -ExcludeProperty 'Savings Breakdown')
+ 
+     $xlFile = Join-Path $OutputFolder "M365_LicenseOptimization_$Timestamp.xlsx"
+-    Write-Host "[INFO] Output XLSX: $([System.IO.Path]::GetFileName($xlFile))" -ForegroundColor Cyan
++    Write-Verbose -Message "[INFO] Output XLSX: $([System.IO.Path]::GetFileName($xlFile))"
+ 
+     if (Test-Path $xlFile) { Remove-Item $xlFile -Force }
+ 
+     # ── [1/9] User Report count ────────────────────────────────────────────────
+-    Write-Host "[1/9] User Report: $($UserRows.Count) rows" -ForegroundColor Cyan
++    Write-Verbose -Message "[1/9] User Report: $($UserRows.Count) rows"
+ 
+     # ── [2/9] User Report sheet ────────────────────────────────────────────────
+-    Write-Host "[3/9] Building User Report sheet..." -ForegroundColor Cyan
++    Write-Verbose -Message "[3/9] Building User Report sheet..."
+     # ConvertTo-XlsxSafeRows (DR-008): neutralizes a leading-'=' string property before
+     # Export-Excel's row-object path can store it as a live formula (Helpers.psm1).
+     # $xlsxUserRows (FIX 1 above), not raw $UserRows -- excludes 'Savings Breakdown'.
+@@ -248,10 +248,10 @@
+         $_.Save()
+         $_.Dispose()
+     }
+-    Write-Host "  User Report: $($UserRows.Count) rows" -ForegroundColor Green
++    Write-Verbose -Message "  User Report: $($UserRows.Count) rows"
+ 
+     # ── [4/9] Category tabs ────────────────────────────────────────────────────
+-    Write-Host "[4/9] Building category tabs..." -ForegroundColor Cyan
++    Write-Verbose -Message "[4/9] Building category tabs..."
+     $categoryTabs = @(
+         @{ Name = "Admin Review";         Category = "Admin Review";         Color = [System.Drawing.Color]::FromArgb(180,198,231) }
+         @{ Name = "Dormant";              Category = "Dormant";              Color = [System.Drawing.Color]::FromArgb(255,199,206) }
+@@ -287,14 +287,14 @@
+                 $_.Save()
+                 $_.Dispose()
+             }
+-            Write-Host "  [$($catTab.Name)] $($filtered.Count) users" -ForegroundColor Green
++            Write-Verbose -Message "  [$($catTab.Name)] $($filtered.Count) users"
+         } catch {
+             Write-Warning "Category tab '$($catTab.Name)': $($_.Exception.Message)"
+         }
+     }
+ 
+     # ── [5/9] Service Plans sheet ──────────────────────────────────────────────
+-    Write-Host "[5/9] Building Service Plans sheet..." -ForegroundColor Cyan
++    Write-Verbose -Message "[5/9] Building Service Plans sheet..."
+     if ($ServicePlanCsvPath -and (Test-Path $ServicePlanCsvPath)) {
+         $planRows = @(Import-Csv $ServicePlanCsvPath)
+         if ($planRows.Count -gt 0) {
+@@ -330,14 +330,14 @@
+             # ConvertTo-XlsxSafeRows (DR-008)
+             (ConvertTo-XlsxSafeRows -Rows $consolidatedRows) | Export-Excel -Path $xlFile -WorksheetName "Service Plans" `
+                 -TableName "ServicePlans" -TableStyle Medium6 -FreezeTopRow -AutoFilter -AutoSize
+-            Write-Host "  Service Plans: $($consolidatedRows.Count) rows (aggregated from $($planRows.Count) plan rows)" -ForegroundColor Green
++            Write-Verbose -Message "  Service Plans: $($consolidatedRows.Count) rows (aggregated from $($planRows.Count) plan rows)"
+         }
+     } else {
+-        Write-Host "  Service Plans: skipped (no CSV)" -ForegroundColor DarkGray
++        Write-Verbose -Message "  Service Plans: skipped (no CSV)"
+     }
+ 
+     # ── [6/9] SKU Inventory sheet ──────────────────────────────────────────────
+-    Write-Host "[6/9] Building SKU Inventory sheet..." -ForegroundColor Cyan
++    Write-Verbose -Message "[6/9] Building SKU Inventory sheet..."
+     if ($SkuInventoryCsvPath -and (Test-Path $SkuInventoryCsvPath)) {
+         $skuRows = @(Import-Csv $SkuInventoryCsvPath)
+         if ($skuRows.Count -gt 0) {
+@@ -363,28 +363,28 @@
+                 $_.Save()
+                 $_.Dispose()
+             }
+-            Write-Host "  SKU Inventory: $($skuRows.Count) SKUs" -ForegroundColor Green
++            Write-Verbose -Message "  SKU Inventory: $($skuRows.Count) SKUs"
+         }
+     } else {
+-        Write-Host "  SKU Inventory: skipped (no CSV)" -ForegroundColor DarkGray
++        Write-Verbose -Message "  SKU Inventory: skipped (no CSV)"
+     }
+ 
+     # ── [7/9] Group Licensing sheet ────────────────────────────────────────────
+-    Write-Host "[7/9] Building Group Licensing sheet..." -ForegroundColor Cyan
++    Write-Verbose -Message "[7/9] Building Group Licensing sheet..."
+     if ($GroupLicensingCsvPath -and (Test-Path $GroupLicensingCsvPath)) {
+         $groupRows = @(Import-Csv $GroupLicensingCsvPath)
+         if ($groupRows.Count -gt 0) {
+             # ConvertTo-XlsxSafeRows (DR-008)
+             (ConvertTo-XlsxSafeRows -Rows $groupRows) | Export-Excel -Path $xlFile -WorksheetName "Group Licensing" `
+                 -TableName "GroupLicensing" -TableStyle Medium6 -FreezeTopRow -AutoFilter -AutoSize
+-            Write-Host "  Group Licensing: $($groupRows.Count) groups" -ForegroundColor Green
++            Write-Verbose -Message "  Group Licensing: $($groupRows.Count) groups"
+         }
+     } else {
+-        Write-Host "  Group Licensing: skipped (no CSV)" -ForegroundColor DarkGray
++        Write-Verbose -Message "  Group Licensing: skipped (no CSV)"
+     }
+ 
+     # ── [8/9] Cost by Department sheet ────────────────────────────────────────
+-    Write-Host "[8/9] Building Cost by Department sheet..." -ForegroundColor Cyan
++    Write-Verbose -Message "[8/9] Building Cost by Department sheet..."
+     $deptCost = $UserRows |
+         Where-Object { $null -ne $_.'Annual License Cost (EUR)' -and $_.'Annual License Cost (EUR)' -ne '' } |
+         Group-Object -Property 'Department' |
+@@ -425,11 +425,11 @@
+             $_.Save()
+             $_.Dispose()
+         }
+-        Write-Host "  Cost by Department: $($deptCost.Count) departments" -ForegroundColor Green
++        Write-Verbose -Message "  Cost by Department: $($deptCost.Count) departments"
+     }
+ 
+     # ── [9/9] Assessments pivot + Intensity Analysis ──────────────────────
+-    Write-Host "[9/9] Building Assessments pivot and Intensity Analysis..." -ForegroundColor Cyan
++    Write-Verbose -Message "[9/9] Building Assessments pivot and Intensity Analysis..."
+     # @() wrap (review 2026-07 fix -- same class as the codebase's other pipeline
+     # zero-result collapse fixes): a fully-optimized tenant where every UserRow is
+     # 'No Findings' makes this pipeline produce ZERO output objects, which PowerShell
+@@ -537,7 +537,7 @@
+             $_.Save()
+             $_.Dispose()
+         }
+-        Write-Host "  Assessments: $($recPivot.Count) categories" -ForegroundColor Green
++        Write-Verbose -Message "  Assessments: $($recPivot.Count) categories"
+     }
+ 
+     # @() wrap for the same zero-result collapse reason as $recPivot above -- a UserRows
+@@ -558,12 +558,12 @@
+         # ConvertTo-XlsxSafeRows (DR-008)
+         (ConvertTo-XlsxSafeRows -Rows $intensityData) | Export-Excel -Path $xlFile -WorksheetName "Intensity Analysis" `
+             -TableName "IntensityMatrix" -TableStyle Medium6 -AutoSize
+-        Write-Host "  Intensity Analysis: $($intensityData.Count) combinations" -ForegroundColor Green
++        Write-Verbose -Message "  Intensity Analysis: $($intensityData.Count) combinations"
+     }
+ 
+     # ── Add Executive Summary as first tab (after all Export-Excel calls) ──────
+     if ($SummaryRows -and $SummaryRows.Count -gt 0) {
+-        Write-Host "Building Executive Summary sheet..." -ForegroundColor Cyan
++        Write-Verbose -Message "Building Executive Summary sheet..."
+         $pkg2 = Open-ExcelPackage -Path $xlFile
+         $execWs = $pkg2.Workbook.Worksheets.Add("Executive Summary")
+         $pkg2.Workbook.Worksheets.MoveToStart("Executive Summary")
+@@ -652,7 +652,7 @@
+         $execWs.Column(5).Width = 14
+         $execWs.TabColor = [System.Drawing.Color]::FromArgb(68,114,196)
+ 
+-        Write-Host "  Executive Summary: $($SummaryRows.Count) rows" -ForegroundColor Green
++        Write-Verbose -Message "  Executive Summary: $($SummaryRows.Count) rows"
+         $pkg2.Save()
+         $pkg2.Dispose()
+     } else {
+@@ -665,7 +665,7 @@
+         $pkg2.Dispose()
+     }
+ 
+-    Write-Host "`n[DONE] XLSX written: $([System.IO.Path]::GetFileName($xlFile))" -ForegroundColor Green
++    Write-Verbose -Message "`n[DONE] XLSX written: $([System.IO.Path]::GetFileName($xlFile))"
+     return $xlFile
+ }
+ 
+--- a/modules/ExoCollection.psm1
++++ b/modules/ExoCollection.psm1
+@@ -600,7 +600,7 @@
+     # change any gated answer. Folding it in would add precautionary MDO netting (understated
+     # savings) and "not evaluated" hedges tenant-wide for a failure that provably affects nothing.
+     $mdoCoverageChecked = $mdoPresetLoaded -and $mdoSafeLinksLoaded -and $mdoSafeAttachLoaded -and $mdoAntiPhishLoaded
+-    Write-Host "  MDO coverage mapped for $($lkpMdoCoverageByUpn.Count) mailbox(es)." -ForegroundColor Green
++    Write-Verbose -Message "  MDO coverage mapped for $($lkpMdoCoverageByUpn.Count) mailbox(es)."
+     Write-Log "MDO coverage: $($lkpMdoCoverageByUpn.Count) total, $($mdoAllTenantSources.Count) tenant-wide source(s)"
+ 
+     if (-not $mdoCoverageChecked) {
+--- a/modules/GraphCollection.psm1
++++ b/modules/GraphCollection.psm1
+@@ -94,7 +94,7 @@
+         if (-not $graphToken) { $fallbackReason = 'no Graph token for the parallel downloads (details in the log)' }
+ 
+         if ($graphToken) {
+-            Write-Host "  Downloading $($reportDefs.Count) reports ($MaxParallel concurrent) ..." -ForegroundColor DarkGreen
++            Write-Verbose -Message "  Downloading $($reportDefs.Count) reports ($MaxParallel concurrent) ..."
+             Write-Log "Downloading $($reportDefs.Count) reports in parallel (max $MaxParallel)"
+ 
+             $downloadBlock = {
+@@ -240,7 +240,7 @@
+             foreach ($def in $reportDefs) {
+                 if ($failedReports -contains $def[0]) { continue }
+                 [int]$count = @($reportResults[$def[0]]).Count
+-                Write-Host "    $($def[1]) : $count rows" -ForegroundColor DarkGreen
++                Write-Verbose -Message "    $($def[1]) : $count rows"
+             }
+ 
+             $parallelSuccess = $true
+@@ -275,9 +275,41 @@
+         }
+     }
+ 
++    # Colleague report-download results: use the collector's authoritative status,
++    # including successful empty reports and results recovered by sequential retries.
++    $_consoleReportLabels = @{
++        activeUserDetail = 'Active users'
++        m365AppDetail = 'Microsoft 365 Apps usage'
++        emailActivity = 'Email activity'
++        teamsActivity = 'Teams activity'
++        oneDriveActivity = 'OneDrive activity'
++        sharePointActivity = 'SharePoint activity'
++        mailboxUsage = 'Mailbox usage'
++        emailAppUsage = 'Email app usage'
++        oneDriveUsage = 'OneDrive storage usage'
++        teamsDeviceUsage = 'Teams device usage'
++        activations = 'Office activations'
++    }
++    $_consoleDownloaded = 0
++    foreach ($_consoleDef in $reportDefs) {
++        $_consoleName = $_consoleReportLabels[$_consoleDef[0]]
++        if ($reportLoadStatus[$_consoleDef[0]] -eq $true) {
++            $_consoleDownloaded++
++            $_consoleCount = @($reportResults[$_consoleDef[0]]).Count
++            $_consoleMessage = "Downloaded: $_consoleName - $_consoleCount row(s)"
++            Write-Host "    $_consoleMessage" -ForegroundColor DarkGreen
++            Write-Log -Message $_consoleMessage
++        } else {
++            $_consoleMessage = "Report unavailable: $_consoleName - related activity data is incomplete."
++            Write-Host "    WARNING: $_consoleMessage" -ForegroundColor Yellow
++            Write-Log -Message $_consoleMessage -Level WARN
++        }
++    }
++    Write-Host "  Usage reports downloaded: $_consoleDownloaded / $($reportDefs.Count)" -ForegroundColor DarkGreen
++    # End colleague report-download results.
+     $dlStopwatch.Stop()
+     $dlMode = if ($parallelSuccess) { "parallel (max $MaxParallel)" } else { "sequential" }
+-    Write-Host "  Downloaded $($reportDefs.Count) reports in $([math]::Round($dlStopwatch.Elapsed.TotalSeconds, 1))s ($dlMode)" -ForegroundColor Green
++    Write-Verbose -Message "  Downloaded $($reportDefs.Count) reports in $([math]::Round($dlStopwatch.Elapsed.TotalSeconds, 1))s ($dlMode)"
+     Write-Log "Report downloads completed in $([math]::Round($dlStopwatch.Elapsed.TotalSeconds, 1))s ($dlMode)"
+ 
+     # Ensure all entries are arrays (not $null)
+@@ -351,7 +383,7 @@
+         }
+         Remove-Item $copilotTempFile -Force -ErrorAction SilentlyContinue
+         $copilotUsageLoaded = $true
+-        Write-Host "    getMicrosoft365CopilotUsageUserDetail : $(@($copilotUsageDetail).Count) rows" -ForegroundColor DarkGreen
++        Write-Host "    Downloaded: Copilot usage - $(@($copilotUsageDetail).Count) row(s)" -ForegroundColor DarkGreen
+     } catch {
+         if ($copilotTempFile) { Remove-Item $copilotTempFile -Force -ErrorAction SilentlyContinue }
+         Write-Log "Copilot usage report download failed" -Level WARN -ErrorRecord $_
+@@ -491,7 +523,7 @@
+             })
+         }
+ 
+-        Write-Host "    getMicrosoft365CopilotUserCountTrend : $($trendRows.Count) day(s)" -ForegroundColor DarkGreen
++        Write-Host "    Downloaded: Copilot adoption trend - $($trendRows.Count) day(s)" -ForegroundColor DarkGreen
+         return @{ TrendRows = $trendRows; TrendLoaded = $true }
+     } catch {
+         if ($trendTempFile) { Remove-Item $trendTempFile -Force -ErrorAction SilentlyContinue }
+--- a/modules/Helpers.psm1
++++ b/modules/Helpers.psm1
+@@ -380,7 +380,7 @@
+         Invoke-GraphWithRetry -Method GET -Uri $uri -OutputFilePath $tempFile
+         $data = Import-CsvStripBom -Path $tempFile
+         Remove-Item $tempFile -Force -ErrorAction SilentlyContinue
+-        Write-Host "    $ReportName : $($data.Count) rows" -ForegroundColor DarkGreen
++        Write-Verbose -Message "    $ReportName : $($data.Count) rows"
+         return $data
+     } catch {
+         Write-Log "Failed to download $ReportName" -Level ERROR -ErrorRecord $_
+@@ -398,7 +398,7 @@
+         Invoke-GraphWithRetry -Method GET -Uri $uri -OutputFilePath $tempFile
+         $data = Import-CsvStripBom -Path $tempFile
+         Remove-Item $tempFile -Force -ErrorAction SilentlyContinue
+-        Write-Host "    $ReportName : $($data.Count) rows" -ForegroundColor DarkGreen
++        Write-Verbose -Message "    $ReportName : $($data.Count) rows"
+         return $data
+     } catch {
+         Write-Log "Failed to download $ReportName" -Level ERROR -ErrorRecord $_
+@@ -4825,7 +4825,6 @@
+         if ($_priceParseFails -gt 0) {
+             Write-Warning "SKU pricing CSV: $_priceParseFails row(s) had an unparseable MonthlyPriceEUR and were skipped (those SKUs default to EUR 0.00)."
+         }
+-        Write-Host "  Loaded $(@($csvPrices).Count) SKU price(s) from $_pricingCsvFile" -ForegroundColor Green
+     } else {
+         Write-Warning "SKU pricing CSV not found: $_pricingCsvFile - all SKUs will default to EUR 0.00."
+     }
+@@ -4862,7 +4861,6 @@
+             }
+             $skuNameCount  = if ($jsonData.PSObject.Properties['skuFriendlyNames']) { @($jsonData.skuFriendlyNames.PSObject.Properties).Count } else { 0 }
+             $skuPriceCount = if ($jsonData.PSObject.Properties['skuMonthlyPricesEUR']) { @($jsonData.skuMonthlyPricesEUR.PSObject.Properties).Count } else { 0 }
+-            Write-Host "  Loaded SKU naming/pricing from $skuJsonPath ($skuNameCount names, $skuPriceCount prices)" -ForegroundColor Green
+         } catch {
+             Write-Log "Failed to parse SKU JSON ($skuJsonPath)" -Level ERROR -ErrorRecord $_
+             Write-Warning "Failed to parse SKU JSON ($skuJsonPath): $($_.Exception.Message) - using CSV pricing only."
+@@ -4975,7 +4973,6 @@
+                 $mailboxQuotaOverrideGB[$prop.Name] = [int]$prop.Value
+             }
+         }
+-        Write-Host "  Loaded licensing matrices: $($suiteIncludes.Count) suites, $($planCapabilities.Count) capability profiles, $($planCapabilityAliases.Count) aliases" -ForegroundColor Green
+     } elseif (-not $skuDataLoaded) {
+         Write-Warning "M365SkuData.json not loaded - using minimal inline fallbacks."
+     }
+--- a/modules/OutputWriter.psm1
++++ b/modules/OutputWriter.psm1
+@@ -571,7 +571,7 @@
+     }
+ 
+     Write-Log "M365_LicenseOptimization CSV written: $($Rows.Count) rows -> $csvPath"
+-    Write-Host "  M365_LicenseOptimization: $($Rows.Count) users -> $csvPath" -ForegroundColor Green
++    Write-Verbose -Message "  M365_LicenseOptimization: $($Rows.Count) users -> $csvPath"
+     return $csvPath
+ }
+ 
+@@ -644,7 +644,7 @@
+ 
+     (ConvertTo-CsvSafeRows -Rows $rows) | Export-Csv -Path $csvPath -NoTypeInformation -Encoding utf8BOM
+     Write-Log "M365_SkuInventory CSV written: $($rows.Count) SKUs -> $csvPath"
+-    Write-Host "  M365_SkuInventory: $($rows.Count) SKUs -> $csvPath" -ForegroundColor Green
++    Write-Verbose -Message "  M365_SkuInventory: $($rows.Count) SKUs -> $csvPath"
+     return $csvPath
+ }
+ 
+@@ -669,7 +669,7 @@
+     $csvPath = Join-Path $OutputFolder "M365_LicenseGroups_$Timestamp.csv"
+     (ConvertTo-CsvSafeRows -Rows $GroupInventory) | Export-Csv -Path $csvPath -NoTypeInformation -Encoding utf8BOM
+     Write-Log "M365_LicenseGroups CSV written: $($GroupInventory.Count) groups -> $csvPath"
+-    Write-Host "  M365_LicenseGroups: $($GroupInventory.Count) groups -> $csvPath" -ForegroundColor Green
++    Write-Verbose -Message "  M365_LicenseGroups: $($GroupInventory.Count) groups -> $csvPath"
+     return $csvPath
+ }
+ 
+@@ -737,7 +737,7 @@
+ 
+     (ConvertTo-CsvSafeRows -Rows $rows) | Export-Csv -Path $csvPath -NoTypeInformation -Encoding utf8BOM
+     Write-Log "M365_ServicePlanDetail CSV written: $($rows.Count) rows -> $csvPath"
+-    Write-Host "  M365_ServicePlanDetail: $($rows.Count) rows -> $csvPath" -ForegroundColor Green
++    Write-Verbose -Message "  M365_ServicePlanDetail: $($rows.Count) rows -> $csvPath"
+     return $csvPath
+ }
+ 
+@@ -776,7 +776,7 @@
+     $csvPath = Join-Path $OutputFolder "M365_CopilotTrend_$Timestamp.csv"
+     (ConvertTo-CsvSafeRows -Rows $TrendRows) | Export-Csv -Path $csvPath -NoTypeInformation -Encoding utf8BOM
+     Write-Log "M365_CopilotTrend CSV written: $($TrendRows.Count) day(s) -> $csvPath"
+-    Write-Host "  M365_CopilotTrend: $($TrendRows.Count) day(s) -> $csvPath" -ForegroundColor Green
++    Write-Verbose -Message "  M365_CopilotTrend: $($TrendRows.Count) day(s) -> $csvPath"
+     return $csvPath
+ }
+ 
+--- a/modules/PbiActivityCollection.psm1
++++ b/modules/PbiActivityCollection.psm1
+@@ -1893,7 +1893,7 @@
+             $principalNote = ", $principalRowsSkipped service-principal row(s) skipped"
+         }
+ 
+-        Write-Host "    Power BI activity: $($allRows.Count) event(s) over $($result.DayCount) day(s), $($result.PbiActivityProfile.Count) user(s), $($result.WorkspaceMap.Count) workspace(s), $($result.DatasetMap.Count) dataset(s)" -ForegroundColor DarkGreen
++        Write-Verbose -Message "    Power BI activity: $($allRows.Count) event(s) over $($result.DayCount) day(s), $($result.PbiActivityProfile.Count) user(s), $($result.WorkspaceMap.Count) workspace(s), $($result.DatasetMap.Count) dataset(s)"
+         # INFO, not DEBUG: a 3,000-user tenant is exactly the run nobody starts with
+         # -VerboseLog, and this line is the evidence that the collector actually ran. The
+         # dataset count is the evidence that $expand=datasets was honoured.
+--- a/modules/PstnCollection.psm1
++++ b/modules/PstnCollection.psm1
+@@ -272,7 +272,7 @@
+         $result.RowCount   = $allRows.Count
+         $result.PageCount  = $page
+         $result.PstnDataLoaded = $true
+-        Write-Host "    getPstnCalls : $($allRows.Count) PSTN call row(s) across $page page(s), $($result.UserPstnProfile.Count) user(s) with PSTN calls" -ForegroundColor DarkGreen
++        Write-Verbose -Message "    getPstnCalls : $($allRows.Count) PSTN call row(s) across $page page(s), $($result.UserPstnProfile.Count) user(s) with PSTN calls"
+         Write-Log "PSTN call records: $($allRows.Count) rows, $($result.UserPstnProfile.Count) users with PSTN calls ($($window.Days)-day window)"
+         # Live-verification observability (run-review item H): summarise the distinct callType
+         # values seen so the next live run can confirm the '^conf' prefix against real data
+@@ -352,7 +352,7 @@
+             $result.DirectRoutingRowCount  = $drRows.Count
+             $result.DirectRoutingPageCount = $drPage
+             $result.DirectRoutingLoaded    = $true
+-            Write-Host "    getDirectRoutingCalls : $($drRows.Count) Direct Routing call row(s) across $drPage page(s), $($drCounts.Count) user(s) with Direct Routing calls" -ForegroundColor DarkGreen
++            Write-Verbose -Message "    getDirectRoutingCalls : $($drRows.Count) Direct Routing call row(s) across $drPage page(s), $($drCounts.Count) user(s) with Direct Routing calls"
+             Write-Log "Direct Routing call records: $($drRows.Count) rows, $($drCounts.Count) users with Direct Routing calls ($($window.Days)-day window)"
+         } catch {
+             # Soft-fail the DR half only -- the getPstnCalls profile above is intact.
+--- a/modules/SignInLogCollection.psm1
++++ b/modules/SignInLogCollection.psm1
+@@ -715,7 +715,7 @@
+     }
+     Write-Progress -Activity 'Profiling non-interactive sign-ins' -Completed
+     $result.SignInLogLoaded = $true
+-    Write-Host "    auditLogs/signIns : $($result.QueriedCount) candidate(s) profiled" -ForegroundColor DarkGreen
++    Write-Verbose -Message "    auditLogs/signIns : $($result.QueriedCount) candidate(s) profiled"
+     $progressStopwatch.Stop()
+     $elapsedSec = [math]::Round($progressStopwatch.Elapsed.TotalSeconds, 1)
+     $ratePerSec = if ($elapsedSec -gt 0) { [math]::Round($requestCount / $elapsedSec, 3) } else { 0 }
+--- a/modules/SkuInventory.psm1
++++ b/modules/SkuInventory.psm1
+@@ -990,7 +990,7 @@
+         }
+ 
+         if ($provisionedCloudPCs.Count -gt 0) {
+-            Write-Host "    $($provisionedCloudPCs.Count) Cloud PC(s) provisioned - fetching usage ..." -ForegroundColor DarkGreen
++            Write-Verbose -Message "    $($provisionedCloudPCs.Count) Cloud PC(s) provisioned - fetching usage ..."
+             try {
+                 $cpcUri      = 'https://graph.microsoft.com/beta/deviceManagement/virtualEndpoint/reports/getTotalAggregatedRemoteConnectionReports'
+                 $cpcSkip     = 0
+@@ -1088,7 +1088,7 @@
+                 # indistinguishable, per user, from a user who never connected.
+                 $cloudPcUsageLoaded = ((-not $cpcPagingIncomplete) -and $cloudPcUsageData.Count -gt 0)
+                 if ($cloudPcUsageLoaded) {
+-                    Write-Host "    Cloud PC usage report: $($cloudPcUsageData.Count) Cloud PC(s)" -ForegroundColor DarkGreen
++                    Write-Verbose -Message "    Cloud PC usage report: $($cloudPcUsageData.Count) Cloud PC(s)"
+                 } elseif ($cpcPagingIncomplete) {
+                     Write-Log "Cloud PC aggregated report stopped early after $($cloudPcUsageData.Count) row(s) - the read is incomplete, so utilization cannot be assessed" -Level WARN
+                     Write-Host "    Cloud PC usage report incomplete - utilization will not be assessed" -ForegroundColor Yellow
+@@ -1130,10 +1130,10 @@
+                 # an unmeasured collection must never present as a measured zero.
+             }
+         } else {
+-            Write-Host "    No Cloud PCs provisioned - skipping usage report" -ForegroundColor Yellow
++            Write-Verbose -Message "    No Cloud PCs provisioned - skipping usage report"
+         }
+     } else {
+-        Write-Host "  No CPC/W365 SKUs in tenant." -ForegroundColor DarkGray
++        Write-Verbose -Message "  No CPC/W365 SKUs in tenant."
+     }
+ 
+     # -- Cloud PC lookups --
+@@ -1267,7 +1267,7 @@
+             }
+             $subUri = $subResp['@odata.nextLink']
+         }
+-        Write-Host "  $($subscribedSkus.Count) SKU(s), $($lkpSubscription.Count) subscription(s)." -ForegroundColor Green
++        Write-Verbose -Message "  $($subscribedSkus.Count) SKU(s), $($lkpSubscription.Count) subscription(s)."
+     } catch {
+         Write-Log "Subscription lifecycle retrieval failed" -Level ERROR -ErrorRecord $_
+         Write-Warning "  Could not retrieve subscription lifecycle: $($_.Exception.Message)"
+@@ -1373,7 +1373,7 @@
+         }
+         $cloudLicensingLoaded = $true
+         $trialCount = @($cloudLicensingData.GetEnumerator() | Where-Object { $_.Value.IsTrial }).Count
+-        Write-Host "  Cloud Licensing: $($cloudLicensingData.Count) allotment(s), $trialCount trial(s)." -ForegroundColor Green
++        Write-Verbose -Message "  Cloud Licensing: $($cloudLicensingData.Count) allotment(s), $trialCount trial(s)."
+     } catch {
+         Write-Log "Cloud Licensing API not available" -Level WARN -ErrorRecord $_
+         Write-Warning "  Cloud Licensing API not available: $($_.Exception.Message)"
+@@ -1421,7 +1421,7 @@
+         if ($totalUserCount % 5000 -eq 0 -and $totalUserCount -gt 0) { Write-Host "    $totalUserCount users fetched ..." -ForegroundColor DarkGray }
+     } while ($userGraphUri)
+ 
+-    Write-Host "  $totalUserCount user(s) retrieved$(if ($disabledAccountCount -gt 0) { " ($disabledAccountCount disabled)" })." -ForegroundColor Green
++    Write-Verbose -Message "  $totalUserCount user(s) retrieved$(if ($disabledAccountCount -gt 0) { " ($disabledAccountCount disabled)" })."
+ 
+     # -- [6/12] Sign-in & license assignment states --
+     Write-Host "`n[6/12] Fetching sign-in activity & license assignment states (beta) ..." -ForegroundColor Cyan
+@@ -1449,7 +1449,7 @@
+             catch { $groupNameCache[$gid] = $gid }
+         }
+         $signInDataLoaded = ($lkpSignIn.Count -gt 0)
+-        Write-Host "  Sign-in: $($lkpSignIn.Count)$(if (-not $signInDataLoaded) { ' [WARNING: no signInActivity data found]' }), Lic-assignment: $($lkpLicAssignment.Count), $($groupIds.Count) group(s). ($betaPageCount pages)" -ForegroundColor $(if ($signInDataLoaded) { 'Green' } else { 'Yellow' })
++        if (-not $signInDataLoaded) { Write-Host "  Sign-in: $($lkpSignIn.Count)$(if (-not $signInDataLoaded) { ' [WARNING: no signInActivity data found]' }), Lic-assignment: $($lkpLicAssignment.Count), $($groupIds.Count) group(s). ($betaPageCount pages)" -ForegroundColor $(if ($signInDataLoaded) { 'Green' } else { 'Yellow' }) }
+         # DR-023 (PR-2 Task 19): a SUCCESSFUL fetch where zero rows carried signInActivity
+         # (AuditLog.Read.All not consented, or no Entra tier exposing the property) only
+         # printed a console warning -- it never reached the end-of-run warning rollup, so
+@@ -1497,7 +1497,7 @@
+                 $groupNameCache[$lg.Id] = $lg.DisplayName
+             }
+         }
+-        if ($groupLicenseInventory.Count -gt 0) { Write-Host "  $($groupLicenseInventory.Count) licensing group(s) found." -ForegroundColor Green }
++        if ($groupLicenseInventory.Count -gt 0) { Write-Verbose -Message "  $($groupLicenseInventory.Count) licensing group(s) found." }
+     } catch {
+         Write-Log "Group licensing inventory failed" -Level ERROR -ErrorRecord $_
+         Write-Warning "  Could not retrieve group licensing inventory: $($_.Exception.Message)"
+@@ -1660,7 +1660,7 @@
+                 $mailboxSweepAttemptCompleted = $false
+                 & $script:_FetchMailboxTypes ([ref]$mailboxSweepAttemptCompleted)
+                 $mailboxSweepLoaded = $mailboxSweepAttemptCompleted
+-                Write-Host "  $($lkpMailboxType.Count) mailbox(es) typed." -ForegroundColor Green
++                Write-Verbose -Message "  $($lkpMailboxType.Count) mailbox(es) typed."
+                 break exoMbxRetry
+             } catch {
+                 if (-not $exoMbxRetried -and $_.Exception.Message -match '401|Unauthorized') {
+@@ -1761,7 +1761,7 @@
+             try {
+                 & $script:_FetchRecipientTypes
+                 $recipientSweepLoaded = $true
+-                Write-Host "  $($lkpRecipientType.Count) recipient(s) typed." -ForegroundColor Green
++                Write-Verbose -Message "  $($lkpRecipientType.Count) recipient(s) typed."
+                 break exoRcptRetry
+             } catch {
+                 if (-not $exoRcptRetried -and $_.Exception.Message -match '401|Unauthorized') {
+--- a/modules/SummaryEngine.psm1
++++ b/modules/SummaryEngine.psm1
+@@ -1513,7 +1513,7 @@
+     # ServicePlanDetail already do (ConvertTo-CsvSafeRows, Helpers.psm1).
+     (ConvertTo-CsvSafeRows -Rows $SummaryRows) | Export-Csv -Path $csvPath -NoTypeInformation -Encoding utf8BOM
+     Write-Log "M365_ExecutiveSummary CSV written: $($SummaryRows.Count) rows -> $csvPath"
+-    Write-Host "  M365_ExecutiveSummary: $($SummaryRows.Count) rows -> $csvPath" -ForegroundColor Green
++    Write-Verbose -Message "  M365_ExecutiveSummary: $($SummaryRows.Count) rows -> $csvPath"
+     return $csvPath
+ }
+ 
+@@ -2960,7 +2960,7 @@
+     $summaryFile = Join-Path $OutputFolder "M365_OptimizationSummary_$Timestamp.txt"
+     $sb.ToString() | Out-File -FilePath $summaryFile -Encoding utf8NoBOM
+     Write-Log "M365_OptimizationSummary written: $summaryFile"
+-    Write-Host "  M365_OptimizationSummary: $summaryFile" -ForegroundColor Green
++    Write-Verbose -Message "  M365_OptimizationSummary: $summaryFile"
+     return $summaryFile
+ }
+ 
+@@ -3023,7 +3023,7 @@
+         Write-Log "Prior report uses pre-rename column headers -- normalized on import" -Level INFO
+     }
+ 
+-    Write-Host "  Prior report: $($priorRows.Count) users loaded from $PriorReportPath" -ForegroundColor Green
++    Write-Verbose -Message "  Prior report: $($priorRows.Count) users loaded from $PriorReportPath"
+ 
+     # Build lookups by UPN
+     $priorByUpn = @{}
+@@ -3117,7 +3117,7 @@
+     # way SkuInventory/LicenseGroups/ServicePlanDetail already do (ConvertTo-CsvSafeRows).
+     (ConvertTo-CsvSafeRows -Rows $deltaRows) | Export-Csv -Path $deltaFile -NoTypeInformation -Encoding utf8BOM
+     Write-Log "M365_LicenseDelta CSV written: $($deltaRows.Count) rows -> $deltaFile"
+-    Write-Host "  M365_LicenseDelta: $($deltaRows.Count) comparison rows -> $deltaFile" -ForegroundColor Green
++    Write-Verbose -Message "  M365_LicenseDelta: $($deltaRows.Count) comparison rows -> $deltaFile"
+     return $deltaFile
+ }
+ 
+--- a/postprocess/M365-Heatmap.ps1
++++ b/postprocess/M365-Heatmap.ps1
+@@ -91,12 +91,12 @@
+     $HtmlOutput = Join-Path (Split-Path $ReportCsv) "M365_OptimizationHeatmap_$base.html"
+ }
+ 
+-Write-Host "Reading report : $ReportCsv" -ForegroundColor Cyan
+-if ($SummaryCsv) { Write-Host "Reading summary: $SummaryCsv" -ForegroundColor Cyan }
++Write-Verbose -Message "Reading report : $ReportCsv"
++if ($SummaryCsv) { Write-Verbose -Message "Reading summary: $SummaryCsv" }
+ 
+ # ── Load CSVs ────────────────────────────────────────────────────────────────
+ $rows = @(Import-Csv -Path $ReportCsv -Encoding UTF8)
+-Write-Host "  Loaded $($rows.Count) user rows" -ForegroundColor Gray
++Write-Verbose -Message "  Loaded $($rows.Count) user rows"
+ 
+ $summaryRows = @()
+ if ($SummaryCsv -and (Test-Path $SummaryCsv)) {
+@@ -109,7 +109,7 @@
+     Sort-Object LastWriteTime -Descending)
+ if ($groupsCsv) {
+     $groupRows = @(Import-Csv -Path $groupsCsv[0].FullName -Encoding UTF8)
+-    Write-Host "  Loaded $($groupRows.Count) licensing group(s)" -ForegroundColor Gray
++    Write-Verbose -Message "  Loaded $($groupRows.Count) licensing group(s)"
+ }
+ 
+ # ── Auto-discover Copilot Adoption Trend CSV ─────────────────────────────────
+@@ -118,7 +118,7 @@
+     Sort-Object LastWriteTime -Descending)
+ if ($copilotTrendCsv) {
+     $copilotTrendRows = @(Import-Csv -Path $copilotTrendCsv[0].FullName -Encoding UTF8)
+-    Write-Host "  Loaded $($copilotTrendRows.Count) day(s) of Copilot adoption trend" -ForegroundColor Gray
++    Write-Verbose -Message "  Loaded $($copilotTrendRows.Count) day(s) of Copilot adoption trend"
+ }
+ 
+ # ── Auto-discover SKU Inventory CSV (group table context + License Inventory tab) ──
+@@ -150,7 +150,7 @@
+             Consumed = [int]($si.'ConsumedUnits' -replace '\D','')
+         }
+     }
+-    Write-Host "  Loaded $($skuInvRows.Count) SKU inventory row(s)" -ForegroundColor Gray
++    Write-Verbose -Message "  Loaded $($skuInvRows.Count) SKU inventory row(s)"
+ }
+ 
+ # ── Report-period-derived window labels -- computed early (right after $ReportPeriod
+@@ -270,7 +270,7 @@
+ }
+ 
+ # ── Build per-user heatmap data ───────────────────────────────────────────────
+-Write-Host "  Processing users..." -ForegroundColor Gray
++Write-Verbose -Message "  Processing users..."
+ # This script lives in postprocess/; the repository resources it uses (modules, data, assets) are under the repository root.
+ $repoRoot = Split-Path -Parent $PSScriptRoot
+ # ── Tag → display name mapping (for secondary tag bubbles) ───────────────────
+@@ -390,7 +390,7 @@
+     }
+ }
+ $userData = @($userData)
+-Write-Host "  $($userData.Count) users with savings opportunities" -ForegroundColor Gray
++Write-Verbose -Message "  $($userData.Count) users with savings opportunities"
+ 
+ # ── SKU waste rollup ──────────────────────────────────────────────────────────
+ # Categories where savings are attributable to a specific SKU family, not the full portfolio.
+@@ -799,7 +799,7 @@
+             Color  = $_tierColor[$autoTier]
+             Tier   = $autoTier
+         }
+-        Write-Host "    + Auto-tile: $cat (Tier $autoTier)" -ForegroundColor DarkGray
++        Write-Verbose -Message "    + Auto-tile: $cat (Tier $autoTier)"
+     }
+ }
+ 
+@@ -837,7 +837,7 @@
+             Color  = $_tierColor[2]
+             Tier   = 2
+         }
+-        Write-Host "    + Tag-tile: $_lbl [$_tag]" -ForegroundColor DarkGray
++        Write-Verbose -Message "    + Tag-tile: $_lbl [$_tag]"
+     }
+     [void]$_claimedTags.Add($_tag)
+ }
+@@ -1765,7 +1765,7 @@
+ $_cspContent  = "default-src 'self'; script-src 'unsafe-inline'; style-src $_cspStyleSrc; img-src 'self' data:; font-src $_cspFontSrc; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"
+ 
+ # ── HTML generation ───────────────────────────────────────────────────────────
+-Write-Host "  Building HTML..." -ForegroundColor Gray
++Write-Verbose -Message "  Building HTML..."
+ 
+ $html = @"
+ <!DOCTYPE html>
+@@ -4813,8 +4813,8 @@
+ # ── Write output ──────────────────────────────────────────────────────────────
+ [System.IO.File]::WriteAllText($HtmlOutput, $html, [System.Text.Encoding]::UTF8)
+ $size = [math]::Round((Get-Item $HtmlOutput).Length / 1KB, 1)
+-Write-Host ""
+-Write-Host "  Heatmap dashboard written:" -ForegroundColor Green
+-Write-Host "  $HtmlOutput ($size KB)" -ForegroundColor Cyan
+-Write-Host ""
+-Write-Host "  Open in your browser to present to the customer." -ForegroundColor Gray
++Write-Verbose -Message ""
++Write-Verbose -Message "  Heatmap dashboard written:"
++Write-Verbose -Message "  $HtmlOutput ($size KB)"
++Write-Verbose -Message ""
++Write-Verbose -Message "  Open in your browser to present to the customer."
+--- a/postprocess/M365-RemediationPlan.ps1
++++ b/postprocess/M365-RemediationPlan.ps1
+@@ -2866,8 +2866,6 @@
+ 
+ [System.IO.File]::WriteAllText($htmlOutput, $realHtml, [System.Text.Encoding]::UTF8)
+ $size = [math]::Round((Get-Item -LiteralPath $htmlOutput).Length / 1KB, 1)
+-Write-Host ""
+-Write-Host "  Remediation plan written: $htmlOutput ($size KB)" -ForegroundColor Green
+ 
+ if ($DemoOutput) {
+     # Share-safe export (DR-012, decision D4): the plan is anonymized BEFORE
+@@ -2888,6 +2886,5 @@
+     $demoOutputPath = Join-Path $OutputFolder "M365_RemediationPlan_${runStamp}_DEMO.html"
+     [System.IO.File]::WriteAllText($demoOutputPath, $demoHtml, [System.Text.Encoding]::UTF8)
+     $demoSize = [math]::Round((Get-Item -LiteralPath $demoOutputPath).Length / 1KB, 1)
+-    Write-Host "  Share-safe demo export written: $demoOutputPath ($demoSize KB)" -ForegroundColor Green
+-}
+-Write-Host ""
++    Write-Verbose -Message "  Share-safe demo export written: $demoOutputPath ($demoSize KB)"
++}
+--- a/postprocess/M365-SummaryXLS.ps1
++++ b/postprocess/M365-SummaryXLS.ps1
+@@ -96,7 +96,6 @@
+     return
+ }
+ $sourceXlsx = $sourceFiles[0].FullName
+-Write-Host "[INFO] Source: $($sourceFiles[0].Name)" -ForegroundColor Cyan
+ 
+ # ── Create customer-facing copy ──────────────────────────────────────────────
+ $ts = Get-Date -Format 'yyyyMMdd_HHmmss'
+@@ -449,7 +448,6 @@
+ try {
+ 
+ Copy-Item -Path $sourceXlsx -Destination $workXlsx -Force
+-Write-Host "[INFO] Working copy: partial-M365_LicenseAssessment_$ts.xlsx (it becomes M365_LicenseAssessment_$ts.xlsx once every pass has finished)" -ForegroundColor Cyan
+ 
+ # ══════════════════════════════════════════════════════════════════════════════
+ # PASS 1: EPPlus in-memory changes (renames, category values, chart, cleanup)
+@@ -538,7 +536,6 @@
+                 # Delete the old tab (removes stale table definitions)
+                 $pkg.Workbook.Worksheets.Delete($existingTab)
+             } else {
+-                Write-Host "[INFO] Tab '$tabName': $oldCount rows — already matches" -ForegroundColor DarkGray
+             }
+         }
+     }
+@@ -567,7 +564,6 @@
+             $reason = if ($removeCategories.Contains($cellVal)) { $cellVal } else { "$cellVal (zero cost)" }
+             $recTab.DeleteRow($r)
+             $changesApplied++
+-            Write-Host "[INFO] Removed '$reason' row from summary tab" -ForegroundColor Yellow
+         }
+     }
+ 
+@@ -603,7 +599,6 @@
+                     $recTab.Cells[$keepRow, $pivotCostCol].Value = (ConvertTo-LoaDecimal $existingCost) + (ConvertTo-LoaDecimal $dupeCost)
+                 }
+             }
+-            Write-Host "[INFO] Merged duplicate '$cat' summary row (row $r into row $keepRow)" -ForegroundColor Yellow
+             $recTab.DeleteRow($r)
+             $r--; $mergeLastRow--
+             $changesApplied++
+@@ -616,14 +611,12 @@
+     if ($recTab.Name -eq 'Recommendations') {
+         $recTab.Name = 'Assessments'
+         $changesApplied++
+-        Write-Host "[INFO] Renamed tab: Recommendations → Assessments" -ForegroundColor Green
+     }
+ 
+     # Delete old chart and rebuild
+     $chartNames = @($recTab.Drawings | ForEach-Object { $_.Name })
+     foreach ($name in $chartNames) {
+         $recTab.Drawings.Remove($name)
+-        Write-Host "[INFO] Removed old chart: $name" -ForegroundColor Yellow
+     }
+ 
+     [int]$newLastRow = $recTab.Dimension.End.Row
+@@ -642,7 +635,6 @@
+         $chart.DataLabel.ShowCategory  = $true
+         $chart.DataLabel.ShowLeaderLines = $true
+         $changesApplied++
+-        Write-Host "[INFO] Rebuilt chart: Assessment Distribution (by Cost) — $chartRows categories" -ForegroundColor Green
+     }
+ }
+ 
+@@ -653,7 +645,6 @@
+         if ($cf.Formula -and $cf.Formula -match '<>"OK"') {
+             $cf.Formula = $cf.Formula -replace '<>"OK"', '<>"No Findings"'
+             $changesApplied++
+-            Write-Host "[INFO] Fixed conditional formatting: OK → No Findings" -ForegroundColor Green
+         }
+     }
+ }
+@@ -663,7 +654,6 @@
+ if ($execTab) {
+     $pkg.Workbook.Worksheets.Delete($execTab)
+     $changesApplied++
+-    Write-Host "[INFO] Removed Executive Summary tab (use HTML/Word for exec summary)" -ForegroundColor Yellow
+ }
+ 
+ # ── Save Pass 1 ──────────────────────────────────────────────────────────────
+@@ -731,7 +721,6 @@
+ 
+         [void]$rebuiltTabs.Add($tabName)
+         $changesApplied++
+-        Write-Host "[INFO] Tab '$tabName': rebuilt $($info.OldCount) → $($filtered.Count) rows (Export-Excel)" -ForegroundColor Green
+     }
+ }
+ 
+@@ -749,7 +738,6 @@
+     $removed = Remove-LoaHiddenColumn -Worksheet $ws -Name $customerHiddenColumns
+     if ($removed -gt 0) {
+         $hiddenColumnsRemoved += $removed
+-        Write-Host "[INFO] Tab '$($ws.Name)': removed $removed column(s) the customer workbook does not show" -ForegroundColor Green
+     }
+ }
+ if ($hiddenColumnsRemoved -gt 0) {
+@@ -772,5 +760,3 @@
+     }
+ }
+ 
+-Write-Host "`n[DONE] Customer-facing XLSX created: $customerXlsx" -ForegroundColor Green
+-Write-Host "[DONE] $changesApplied change(s) applied" -ForegroundColor Green

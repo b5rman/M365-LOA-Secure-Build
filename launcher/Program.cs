@@ -1,0 +1,342 @@
+// Developed entirely by Bruno Vijverman.
+// Packaging deterrent only: an authorised local user can recover code during execution.
+using System.Diagnostics;
+using System.IO.Compression;
+using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Runtime.Versioning;
+using System.Security.AccessControl;
+using System.Security.Cryptography;
+using System.Security.Principal;
+using System.Text;
+using System.Text.Json;
+
+[assembly: SupportedOSPlatform("windows")]
+
+internal static class Program
+{
+    private static readonly byte[] Aad = Encoding.UTF8.GetBytes("M365-LOA-Package-v1");
+    private static volatile bool cancelled;
+
+    public static int Main(string[] args)
+    {
+        // Capture ownership before PowerShell joins the console. A shell-launched
+        // command already shares its console and must return without prompting.
+        bool keepConsoleOpen = args.Length == 0 && OwnsConsole();
+        string? runtime = null;
+        string? runtimeParent = null;
+        int exitCode = 1;
+        Console.CancelKeyPress += (_, e) => { cancelled = true; e.Cancel = true; };
+        try
+        {
+            if (args.Length == 1 && args[0] is "--help" or "-h" or "-?")
+            {
+                Console.WriteLine("M365 LOA - Secure edition (Windows x64)");
+                Console.WriteLine("Usage: M365-LOA.exe [audit parameters]");
+                Console.WriteLine("Example: M365-LOA.exe -ReportPeriod D90 -OutputFolder C:\\LOA\\Customer");
+                Console.WriteLine("Outputs: heatmap HTML, customer Excel and remediation HTML.");
+                Console.WriteLine("--check             Verify package and installed prerequisites; no tenant connection.");
+                Console.WriteLine("--version           Print this distribution version.");
+                Console.WriteLine("--audit-log-probe    Run the operational audit-log probe; pass -Days / -WaitMinutes.");
+                Console.WriteLine("Put LOA-Connection.json (or M365-LOA-Audit-Package) beside the EXE or in the current directory.");
+                Console.WriteLine("PowerShell 7 and the audit's PowerShell modules must be installed. See README.md.");
+                return 0;
+            }
+            if (args.Length == 1 && args[0] == "--version")
+            {
+                Console.WriteLine("M365 LOA Secure edition 2026.11.06 (Windows x64)");
+                return 0;
+            }
+
+            bool check = args.Length == 1 && args[0] == "--check";
+            bool probe = args.Length > 0 && args[0] == "--audit-log-probe";
+            if (args.Length > 0 && args[0].StartsWith("--", StringComparison.Ordinal) && !check && !probe)
+                throw new ArgumentException("Unknown launcher option. Run M365-LOA.exe --help.");
+            string pwsh = FindPowerShell();
+            string install = Path.GetFullPath(AppContext.BaseDirectory);
+            string caller = Directory.GetCurrentDirectory();
+            using MemoryStream plaintext = DecryptPayload();
+            using ZipArchive archive = new(plaintext, ZipArchiveMode.Read, leaveOpen: true);
+            ValidateArchive(archive);
+            if (cancelled) throw new OperationCanceledException();
+            if (check)
+            {
+                Console.WriteLine($"Package integrity: OK ({archive.Entries.Count} runtime files)");
+                return CheckPrerequisites(pwsh, caller);
+            }
+
+            runtimeParent = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "M365-LOA-Secure", "Runtime");
+            Directory.CreateDirectory(runtimeParent);
+            runtime = Path.Combine(runtimeParent, "run-" + Guid.NewGuid().ToString("N"));
+            CreatePrivateDirectory(runtime);
+            ExtractArchive(archive, runtime);
+            CopyExternalInputs(install, caller, runtime);
+
+            string entry = probe ? "tools/Invoke-AuditLogProbe.ps1" : "Invoke-M365LOA.ps1";
+            ProcessStartInfo start = new(pwsh)
+            {
+                UseShellExecute = false,
+                WorkingDirectory = caller,
+                RedirectStandardInput = true
+            };
+            start.ArgumentList.Add("-NoLogo");
+            start.ArgumentList.Add("-NoProfile");
+            start.ArgumentList.Add("-OutputFormat");
+            start.ArgumentList.Add("Text");
+            start.ArgumentList.Add("-EncodedCommand");
+            using (Stream bootstrap = Assembly.GetExecutingAssembly().GetManifestResourceStream("Loa.Bootstrap")
+                ?? throw new InvalidDataException("The memory bootstrap is missing."))
+            using (var bootstrapReader = new StreamReader(bootstrap, Encoding.UTF8))
+                start.ArgumentList.Add(Convert.ToBase64String(Encoding.Unicode.GetBytes(bootstrapReader.ReadToEnd())));
+            start.Environment["LOA_DISTRIBUTION_ROOT"] = install;
+            if (cancelled) throw new OperationCanceledException();
+            using Process child = Process.Start(start) ?? throw new IOException("PowerShell could not be started.");
+            byte[] launchMetadata;
+            using (var metadataStream = new MemoryStream())
+            {
+                using (var metadataWriter = new Utf8JsonWriter(metadataStream))
+                {
+                    metadataWriter.WriteStartObject();
+                    metadataWriter.WriteString("RuntimeRoot", runtime);
+                    metadataWriter.WriteString("Entry", entry);
+                    metadataWriter.WriteStartArray("Arguments");
+                    foreach (string arg in probe ? args.Skip(1) : args) metadataWriter.WriteStringValue(arg);
+                    metadataWriter.WriteEndArray();
+                    metadataWriter.WriteEndObject();
+                }
+                launchMetadata = metadataStream.ToArray();
+            }
+            // Only an inherited anonymous stdin pipe carries the audit package.
+            // Command-line arguments contain the generic bootstrap, never audit source or keys.
+            Task transfer = Task.Run(() =>
+            {
+                using var writer = new BinaryWriter(child.StandardInput.BaseStream, Encoding.UTF8);
+                writer.Write(launchMetadata.Length);
+                writer.Write(launchMetadata);
+                writer.Write(checked((int)plaintext.Length));
+                plaintext.Position = 0;
+                plaintext.CopyTo(writer.BaseStream);
+            });
+            // Both processes receive console Ctrl+C. Keep the launcher alive until PowerShell exits,
+            // so source files are not deleted while the audit is still unwinding.
+            // Keep feedback alive even while PowerShell is inside a synchronous
+            // SDK call. This reports process liveness, not collection completeness.
+            var auditTimer = Stopwatch.StartNew();
+            var nextUpdate = TimeSpan.FromSeconds(60);
+            while (!child.WaitForExit(1000))
+            {
+                if (!probe && !cancelled && auditTimer.Elapsed >= nextUpdate)
+                {
+                    TimeSpan elapsed = auditTimer.Elapsed;
+                    string elapsedText = $"{(int)elapsed.TotalHours:00}:{elapsed.Minutes:00}:{elapsed.Seconds:00}";
+                    try
+                    {
+                        Console.WriteLine($"  Still running (elapsed {elapsedText}) - waiting for the current operation to finish ...");
+                    }
+                    catch (Exception ex) when (ex is IOException or ObjectDisposedException)
+                    {
+                        // A closed output stream must not interrupt the audit or
+                        // clean up its runtime while the child is still running.
+                    }
+                    nextUpdate = auditTimer.Elapsed + TimeSpan.FromSeconds(60);
+                }
+            }
+            try { transfer.GetAwaiter().GetResult(); }
+            catch (IOException) when (cancelled || child.ExitCode != 0) { }
+            exitCode = cancelled ? 130 : child.ExitCode;
+        }
+        catch (OperationCanceledException)
+        {
+            exitCode = 130;
+            Console.Error.WriteLine("LOA startup cancelled; the audit was not started.");
+        }
+        catch (CryptographicException)
+        {
+            Console.Error.WriteLine("LOA package integrity check failed. Obtain a fresh distribution from the maintainer.");
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine("LOA launcher: " + ex.Message);
+        }
+        finally
+        {
+            if (runtime != null && runtimeParent != null)
+            {
+                try { DeleteRuntime(runtime, runtimeParent); }
+                catch (Exception ex)
+                {
+                    Console.Error.WriteLine($"LOA cleanup could not remove {runtime}: {ex.Message}");
+                    Console.Error.WriteLine("After the audit has stopped, remove that temporary runtime folder manually.");
+                    if (exitCode == 0) exitCode = 1;
+                }
+            }
+            if (keepConsoleOpen)
+            {
+                try
+                {
+                    Console.WriteLine();
+                    Console.WriteLine("Press Enter to close this window.");
+                    Console.ReadLine();
+                }
+                catch (Exception ex) when (ex is IOException or InvalidOperationException or ObjectDisposedException)
+                {
+                    // The window may already have been closed. Preserve the audit's
+                    // exit code; runtime cleanup has completed before this prompt.
+                }
+            }
+        }
+        return exitCode;
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern uint GetConsoleProcessList(out uint processId, uint count);
+
+    private static bool OwnsConsole()
+    {
+        if (Console.IsInputRedirected || Console.IsOutputRedirected || Console.IsErrorRedirected)
+            return false;
+        return GetConsoleProcessList(out uint processId, 1) == 1 && processId == (uint)Environment.ProcessId;
+    }
+
+    private static string FindPowerShell()
+    {
+        var candidates = new List<string>
+        {
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "PowerShell", "7", "pwsh.exe")
+        };
+        foreach (string part in (Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator))
+        {
+            string directory = part.Trim().Trim('"');
+            if (Path.IsPathFullyQualified(directory)) candidates.Add(Path.Combine(directory, "pwsh.exe"));
+        }
+        foreach (string candidate in candidates.Distinct(StringComparer.OrdinalIgnoreCase))
+        {
+            if (!File.Exists(candidate)) continue;
+            var info = FileVersionInfo.GetVersionInfo(candidate);
+            if (info.FileMajorPart >= 7) return candidate;
+        }
+        throw new FileNotFoundException("PowerShell 7 was not found. Install PowerShell 7 for Windows and try again.");
+    }
+
+    private static MemoryStream DecryptPayload()
+    {
+        using Stream input = Assembly.GetExecutingAssembly().GetManifestResourceStream("Loa.Payload")
+            ?? throw new InvalidDataException("The embedded audit package is missing.");
+        using var encrypted = new MemoryStream();
+        input.CopyTo(encrypted);
+        byte[] bytes = encrypted.ToArray();
+        if (bytes.Length < 32 || !bytes.AsSpan(0, 4).SequenceEqual("LOA1"u8))
+            throw new CryptographicException();
+        byte[] clear = new byte[bytes.Length - 32];
+        using var aes = new AesGcm(BuildInfo.Key, 16);
+        aes.Decrypt(bytes.AsSpan(4, 12), bytes.AsSpan(32), bytes.AsSpan(16, 16), clear, Aad);
+        return new MemoryStream(clear, writable: false);
+    }
+
+    private static void ValidateArchive(ZipArchive archive)
+    {
+        if (archive.Entries.Count != BuildInfo.FileCount)
+            throw new InvalidDataException("The audit package file count is invalid.");
+        var paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        long total = 0;
+        foreach (var entry in archive.Entries)
+        {
+            string path = entry.FullName.Replace('\\', '/');
+            if (path.Length == 0 || path.StartsWith('/') || path.Contains(':') ||
+                path.Split('/').Any(segment => segment is "" or "." or "..") || !paths.Add(path))
+                throw new InvalidDataException("The audit package contains an invalid path.");
+            total = checked(total + entry.Length);
+            if (total > 128L * 1024 * 1024) throw new InvalidDataException("The audit package is too large.");
+        }
+        if (!paths.Contains("Invoke-M365LOA.ps1")) throw new InvalidDataException("The audit entry point is missing.");
+    }
+
+    private static void CreatePrivateDirectory(string path)
+    {
+        var user = WindowsIdentity.GetCurrent().User ?? throw new IOException("Cannot determine the current Windows user.");
+        var security = new DirectorySecurity();
+        security.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+        security.AddAccessRule(new FileSystemAccessRule(user, FileSystemRights.FullControl,
+            InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow));
+        security.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null), FileSystemRights.FullControl,
+            InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow));
+        FileSystemAclExtensions.CreateDirectory(security, path);
+    }
+
+    private static void ExtractArchive(ZipArchive archive, string root)
+    {
+        string prefix = Path.GetFullPath(root) + Path.DirectorySeparatorChar;
+        foreach (var entry in archive.Entries)
+        {
+            // The only extracted package entries are reference data. All proprietary
+            // scripts, including the loader, stay in the authenticated memory package.
+            if (entry.FullName is not ("data/M365SkuPricing.csv" or "data/M365SkuData.json"
+                or "data/LOA_RulePack_M365.json" or "remediation/RemediationActions.json")) continue;
+            string destination = Path.GetFullPath(Path.Combine(root, entry.FullName));
+            if (!destination.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException("The audit package contains an escaping path.");
+            Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
+            using Stream input = entry.Open();
+            using FileStream output = new(destination, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+            input.CopyTo(output);
+        }
+    }
+
+    private static void CopyExternalInputs(string install, string caller, string runtime)
+    {
+        string[] configs = {
+            Path.Combine(install, "LOA-Connection.json"), Path.Combine(caller, "LOA-Connection.json"),
+            Path.Combine(install, "M365-LOA-Audit-Package", "LOA-Connection.json"),
+            Path.Combine(caller, "M365-LOA-Audit-Package", "LOA-Connection.json")
+        };
+        string? selected = configs.FirstOrDefault(File.Exists);
+        if (selected != null) File.Copy(selected, Path.Combine(runtime, "LOA-Connection.json"));
+        string? engagement = new[] { Path.Combine(install, "LOA-Engagement.json"), Path.Combine(caller, "LOA-Engagement.json") }.FirstOrDefault(File.Exists);
+        if (engagement != null) File.Copy(engagement, Path.Combine(runtime, "LOA-Engagement.json"));
+        string prices = Path.Combine(install, "data", "M365SkuPricing.csv");
+        if (File.Exists(prices)) File.Copy(prices, Path.Combine(runtime, "data", "M365SkuPricing.csv"), overwrite: true);
+    }
+
+    private static int CheckPrerequisites(string pwsh, string caller)
+    {
+        var start = new ProcessStartInfo(pwsh) { UseShellExecute = false, WorkingDirectory = caller };
+        start.ArgumentList.Add("-NoLogo");
+        start.ArgumentList.Add("-NoProfile");
+        start.ArgumentList.Add("-NonInteractive");
+        start.ArgumentList.Add("-Command");
+        start.ArgumentList.Add("$ErrorActionPreference='Stop'; Write-Host ('PowerShell: ' + $PSVersionTable.PSVersion); " +
+            "$required=@('Microsoft.Graph.Authentication','Microsoft.Graph.Users','Microsoft.Graph.Reports','Microsoft.Graph.Identity.DirectoryManagement','ImportExcel'); " +
+            "$missing=@($required | Where-Object { -not (Get-Module -ListAvailable -Name $_) }); " +
+            "if ($missing.Count) { Write-Host ('Missing required modules: ' + ($missing -join ', ')); exit 1 }; " +
+            "Write-Host 'Required modules: OK'; if (-not (Get-Module -ListAvailable ExchangeOnlineManagement)) { Write-Warning 'ExchangeOnlineManagement is missing; Exchange/compliance collection will be unavailable.' }; " +
+            "Write-Host 'No tenant connection was made.'; exit 0");
+        using Process check = Process.Start(start) ?? throw new IOException("Cannot check PowerShell prerequisites.");
+        check.WaitForExit();
+        return check.ExitCode;
+    }
+
+    private static void DeleteRuntime(string runtime, string parent)
+    {
+        string root = Path.GetFullPath(runtime);
+        string expectedParent = Path.GetFullPath(parent).TrimEnd(Path.DirectorySeparatorChar);
+        if (!string.Equals(Path.GetDirectoryName(root), expectedParent, StringComparison.OrdinalIgnoreCase) ||
+            !Path.GetFileName(root).StartsWith("run-", StringComparison.Ordinal))
+            throw new IOException("Refusing cleanup outside the runtime directory.");
+        for (int attempt = 0; attempt < 4; attempt++)
+        {
+            try { DeleteWithoutFollowingLinks(root); return; }
+            catch (IOException) when (attempt < 3) { Thread.Sleep(250); }
+        }
+    }
+
+    private static void DeleteWithoutFollowingLinks(string path)
+    {
+        if (!Directory.Exists(path) && !File.Exists(path)) return;
+        FileAttributes attrs = File.GetAttributes(path);
+        bool directory = attrs.HasFlag(FileAttributes.Directory);
+        if (directory && !attrs.HasFlag(FileAttributes.ReparsePoint))
+            foreach (string child in Directory.EnumerateFileSystemEntries(path)) DeleteWithoutFollowingLinks(child);
+        if (directory) Directory.Delete(path, recursive: false);
+        else File.Delete(path);
+    }
+}
