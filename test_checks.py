@@ -1,0 +1,47 @@
+from pathlib import Path
+import json, subprocess, sys, tempfile, unittest
+from scripts.run_checks import create_snapshot, run_stage, CheckFailure
+
+class CheckRunnerTests(unittest.TestCase):
+    def setUp(self):
+        self.temp=tempfile.TemporaryDirectory();self.addCleanup(self.temp.cleanup)
+        self.root=Path(self.temp.name);self.source=self.root/'source';self.source.mkdir()
+        self.git('init','-q');self.git('config','core.autocrlf','false')
+        (self.source/'repository-files.json').write_text(json.dumps(['repository-files.json','safe.py']))
+        (self.source/'safe.py').write_text('print("original")')
+        self.git('add','repository-files.json','safe.py')
+    def git(self,*args):
+        return subprocess.check_output(['git','-C',str(self.source),*args],stderr=subprocess.STDOUT)
+    def test_snapshot_uses_working_changes_and_excludes_untracked_customer_files(self):
+        (self.source/'safe.py').write_text('print("edited")')
+        (self.source/'customer.key').write_text('private fixture')
+        target=self.root/'snapshot';create_snapshot(self.source,target)
+        self.assertEqual((target/'safe.py').read_text(),'print("edited")')
+        self.assertFalse((target/'customer.key').exists())
+        self.assertEqual(set(self.git('ls-files').decode().splitlines()),{'safe.py','repository-files.json'})
+    def test_unstaged_secret_is_rejected_before_snapshot_copy(self):
+        secret='loa_'+'a'*64;(self.source/'safe.py').write_text(secret)
+        with self.assertRaises(CheckFailure) as caught:create_snapshot(self.source,self.root/'snapshot')
+        self.assertNotIn(secret,str(caught.exception))
+        self.assertFalse((self.root/'snapshot/safe.py').exists())
+    def test_unreviewed_tracked_file_is_rejected(self):
+        (self.source/'extra.py').write_text('print(1)');self.git('add','extra.py')
+        with self.assertRaises(CheckFailure):create_snapshot(self.source,self.root/'snapshot')
+    @unittest.skipUnless(sys.platform=='win32','Windows junction behavior')
+    def test_junction_source_is_rejected(self):
+        target=self.root/'external';target.mkdir();(target/'safe.py').write_text('protected')
+        link=self.source/'linked'
+        subprocess.run(['cmd','/c','mklink','/J',str(link),str(target)],check=True,capture_output=True)
+        try:
+            (self.source/'repository-files.json').write_text(json.dumps(['repository-files.json','safe.py','linked/safe.py']))
+            self.git('add','repository-files.json','linked/safe.py')
+            with self.assertRaises(CheckFailure):create_snapshot(self.source,self.root/'snapshot')
+        finally:link.rmdir()
+    def test_failed_stage_is_recorded_and_fails(self):
+        log=self.root/'logs';log.mkdir();results=[]
+        with self.assertRaises(CheckFailure):run_stage('intentional failure',[sys.executable,'-c','print("failure evidence");raise SystemExit(7)'],self.source,log,results)
+        self.assertEqual(results[0]['exit_code'],7)
+        self.assertEqual(results[0]['status'],'failed')
+        self.assertIn('failure evidence',(log/results[0]['log']).read_text())
+
+if __name__=='__main__':unittest.main()

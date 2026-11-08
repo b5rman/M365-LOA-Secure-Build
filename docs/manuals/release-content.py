@@ -114,21 +114,228 @@ python 'D:\M365-LOA-Secure-Build\render-maintainer-guide.py'
 This manual is generated from `MAINTAINER.md`, `licence-service/README.md` and `docs/manuals/release-content.py`. The old manual render wrappers were retired. The auditor guide is generated separately inside each isolated release build.
 
 
-### Maintain this tooling in GitHub
+### Save future changes to GitHub
 
-The private source repository is **https://github.com/b5rman/M365-LOA-Secure-Build**. The main audit code remains in its separate repository.
+Repository: [M365-LOA-Secure-Build (private)](https://github.com/b5rman/M365-LOA-Secure-Build). These steps save the Secure tooling. Changes to the audit engine in `D:\M365-LOA-v2` must be committed in that separate repository.
 
-Track only reviewed source paths from `repository-files.json`. The default-deny `.gitignore` excludes keys, actual Cloudflare/client configuration, receipts, company packages, generated builds and caches. Generic manual sources are in `docs/templates`; keep those updated alongside your ignored local manual copies. See the root `README.md` for clean-checkout setup and offline tests.
+#### 1. Start a change branch
 
-Before committing changes:
+Before starting new edits, check that `git status --short` is empty. If it lists earlier work, review and save that work first; do not discard it. Use a new descriptive branch name each time, for example `codex/update-maintainer-guide`.
 
 ```powershell
 Set-Location 'D:\M365-LOA-Secure-Build'
-python scripts/check_repository.py --self-test
-python scripts/check_repository.py
-git diff --cached --stat
+git status --short
+git switch main
+if ($LASTEXITCODE -ne 0) { throw 'Cannot switch to main.' }
+git pull --ff-only
+if ($LASTEXITCODE -ne 0) { throw 'Pull failed; resolve it before continuing.' }
+git switch -c codex/update-maintainer-guide
+if ($LASTEXITCODE -ne 0) { throw 'Choose an unused branch name.' }
+git config core.hooksPath .githooks
 ```
 
-The guard scans staged files, so stage only the intended source changes first. Keep an independent protected backup of operational configuration, company keys and the Cloudflare database; GitHub intentionally excludes them.
+If you already made edits, review `git status` first and create your change branch from the current checkout before committing. Do not pull over unfinished work. If GitHub authentication fails, run `gh auth status` and, if required, `gh auth login` in your own PowerShell session; never paste a token into a source file.
+
+#### 2. Edit and check the result
+
+For manual changes, edit `docs/manuals/release-content.py` for shared release/reference instructions. Keep the generic `docs/templates/MAINTAINER.md` and `docs/templates/LICENCE-ADMIN.md` in sync with changes to their local counterparts, `MAINTAINER.md` and `licence-service/README.md`. Keep account identifiers, company details and keys out of the generic templates. Regenerate and open the HTML:
+
+```powershell
+python render-maintainer-guide.py
+if ($LASTEXITCODE -ne 0) { throw 'Manual generation failed.' }
+Start-Process '.\MAINTAINER-GUIDE.html'
+```
+
+For code changes, use the same local command that GitHub runs. Running the command by hand uses your installed PowerShell, Python, Node.js, Git and .NET. The dedicated self-hosted runner is used only for automatic GitHub jobs. Review and stage any new source files first so the runner can include them; ordinary edits to tracked files are picked up automatically.
+
+```powershell
+.\Invoke-Checks.ps1
+```
+
+The command tests a temporary source-only copy and leaves the operational files alone. It checks source syntax, the publication guard, release/service/packaging behavior, native licence validation using temporary test keys, and generic manual generation. It stops at the first failure. The final status and individual logs are in `checks\runs\<timestamp>\summary.json` and the adjacent `.log` files. Fix any failed stage and rerun the command.
+
+GitHub runs this same command on your dedicated self-hosted Windows runner for your own pull requests originating from this repository. Forks and other actors are skipped. The PC must be awake, online and signed in; jobs queue while it is offline. A local run is optional before pushing; it helps catch errors earlier. There is no extra automatic run after merging. Do not merge until **Secure checks** passes and you have reviewed any Cubic findings. The current GitHub plan does not enforce required checks for this private repository; GitHub Pro would be needed to enforce that rule. No subscription change is part of this setup.
+
+The runner is installed separately at `D:\GitHub-Runners\M365-LOA-Secure-Build`; its label is `loa-secure-build`. It starts through the **LOA Secure GitHub Runner** shortcut in your Windows Startup folder when you sign in. There is no administrator-level service. Check its status in GitHub **Settings > Actions > Runners**. To start it manually:
+
+```powershell
+& 'D:\GitHub-Runners\M365-LOA-Secure-Build\Start-Runner.ps1'
+```
+
+Its `_work` folder contains disposable job checkouts and `_diag` contains runner diagnostics. Keep customer data and production keys out of that folder, and never commit the runner's registration credentials. To disable startup, remove only its named shortcut from `shell:startup`; this does not stop an already running job. Let jobs finish before maintaining the runner.
+
+The workflow uses your PC's compute, uploads no artifacts or caches, and has no GitHub-hosted fallback. GitHub currently lists self-hosted execution as free. [GitHub Actions billing](https://docs.github.com/en/billing/concepts/product-billing/github-actions).
+
+
+Release-affecting changes also need the full release command and its native/source/report checks before distributing a new EXE. This local check command does not deploy Cloudflare or run customer audits.
+
+#### 3. Stage only the intended source files
+
+Review `git diff`, then name the files you changed. This example stages the shared instructions; replace the path with your own reviewed source paths. Generated `MAINTAINER-GUIDE.html` and local customized manuals are intentionally ignored. Their generic sources are what GitHub preserves.
+
+```powershell
+git diff --stat
+git diff
+git add -- docs/manuals/release-content.py
+if ($LASTEXITCODE -ne 0) { throw 'Staging failed.' }
+git diff --cached --name-only
+git diff --cached
+python scripts/check_repository.py --self-test
+if ($LASTEXITCODE -ne 0) { throw 'Guard self-tests failed.' }
+python scripts/check_repository.py
+if ($LASTEXITCODE -ne 0) { throw 'Publication guard failed; do not commit.' }
+```
+
+A genuinely new source file needs an entry in `repository-files.json` and a matching allow rule in `.gitignore`; stage those changes together. Never use `git add -f` to bypass a private-file exclusion. If a private file was accidentally staged, use `git restore --staged -- 'path-to-file'`; it keeps the file on disk. The guard helps catch mistakes, but you must still review the staged content. Do not put keys, customer files, receipts, SQL backups or real configuration in Git, even in this private repository.
+
+#### 4. Commit and push your branch
+
+Replace the example commit message with a short description of your change. The pre-commit hook runs the publication guard again.
+
+```powershell
+git commit -m 'Update maintainer instructions'
+if ($LASTEXITCODE -ne 0) { throw 'Commit failed; nothing to push yet.' }
+git push -u origin HEAD
+if ($LASTEXITCODE -ne 0) { throw 'Push failed; changes are only saved locally.' }
+git status -sb
+```
+
+A **commit** saves a local revision. A successful **push** copies it to GitHub. The branch still needs to be merged into `main` before a normal new checkout includes the change.
+
+#### 5. Merge the reviewed change into main
+
+Open the repository on GitHub, select **Compare & pull request** for your branch, review **Files changed**, create the pull request and merge it after the relevant checks pass. Then update your local main branch:
+
+```powershell
+git switch main
+if ($LASTEXITCODE -ne 0) { throw 'Cannot switch to main.' }
+git pull --ff-only
+if ($LASTEXITCODE -ne 0) { throw 'Main did not update; inspect the error.' }
+git log -1 --oneline
+git status -sb
+```
+
+Confirm GitHub shows the change on `main` and Git reports no uncommitted changes or commits ahead of `origin/main`. Pushing this repository does not deploy Cloudflare, rebuild an EXE or change any company's key.
+
+### Back up the private files separately
+
+GitHub deliberately excludes operational files. Make a private backup after issuing a key, changing its status/expiry, creating a company package, changing configuration, and before cleanup or a machine migration. Keep dated versions on encrypted storage outside this workspace and keep another protected copy on a separate device or backup service. A normal ZIP is not encrypted.
+
+| Item | Why keep it? |
+| --- | --- |
+| `licence-service\private\` (entire folder) | Original licence key files, issue records, company ZIPs and receipts. The database stores hashes and cannot recreate the original key values. |
+| `licence-service\client-config.json` | Existing endpoint and public verification key used by production builds. |
+| `licence-service\wrangler.jsonc` | Correct Cloudflare account, database and Worker configuration. |
+| `MAINTAINER.md`, `licence-service\README.md`, `MAINTAINER-GUIDE.html` | Your customized local instructions, including operational details omitted from GitHub. |
+| `releases\published\` | Verified base ZIPs, their adjacent files and `COMPLETE.json` receipts needed for packaging and rollback. Preserve the directory structure. |
+| Cloudflare D1 export | Live licence statuses, expiries and administration/deletion history. A folder copy does not back up the online database. |
+| Optional: successful `releases\runs\` folders | Build logs and detailed verification evidence. Large caches can be downloaded again. |
+
+Customer connection files, certificates and reports in other installation folders are outside this backup selection. Back those up separately if you need to retain them. GitHub account recovery and Cloudflare account recovery/MFA codes belong in your password manager or another protected recovery store.
+
+#### Create a dated private backup
+
+Use PowerShell 7. First connect an **encrypted external drive** and create a private backup destination, for example `E:\LOA-Backups`. Change `$backupRoot` below to that existing destination. It must be outside the build workspace. The command copies private files without changing the originals, exports the live D1 database, verifies copied file hashes and writes a checksum manifest. It does not encrypt the destination for you.
+
+Close build/packaging tasks and avoid key administration while the backup runs, so the copied files and database export describe the same maintenance point. Run the whole block together. If it fails, retain the last successful backup; the new folder is incomplete until `BACKUP-COMPLETE.txt` exists.
+
+```powershell
+$ErrorActionPreference = 'Stop'
+$workspace = 'D:\M365-LOA-Secure-Build'
+$backupRoot = 'E:\LOA-Backups' # Change to your encrypted backup destination.
+if (-not (Test-Path -LiteralPath $backupRoot -PathType Container)) {
+    throw 'Connect the encrypted drive and create the backup root first.'
+}
+$backupRoot = (Resolve-Path -LiteralPath $backupRoot).Path
+$workspacePrefix = [IO.Path]::GetFullPath($workspace).TrimEnd('\') + '\'
+if (($backupRoot.TrimEnd('\') + '\').StartsWith($workspacePrefix, [StringComparison]::OrdinalIgnoreCase)) {
+    throw 'Choose a backup destination outside the workspace.'
+}
+$backupFolder = Join-Path $backupRoot ('LOA-private-' + (Get-Date -Format 'yyyyMMdd-HHmmss'))
+New-Item -ItemType Directory -Path $backupFolder -ErrorAction Stop | Out-Null
+$items = @(
+    'licence-service\private',
+    'licence-service\client-config.json',
+    'licence-service\wrangler.jsonc',
+    'MAINTAINER.md',
+    'licence-service\README.md',
+    'MAINTAINER-GUIDE.html',
+    'releases\published'
+)
+foreach ($relative in $items) {
+    $source = Join-Path $workspace $relative
+    $target = Join-Path $backupFolder $relative
+    if (-not (Test-Path -LiteralPath $source)) { throw "Missing backup input: $relative" }
+    New-Item -ItemType Directory -Path (Split-Path -Parent $target) -Force | Out-Null
+    Copy-Item -LiteralPath $source -Destination $target -Recurse -Force
+    $sourceItem = Get-Item -LiteralPath $source
+    $files = if ($sourceItem.PSIsContainer) {
+        Get-ChildItem -LiteralPath $source -File -Recurse -Force
+    } else { $sourceItem }
+    foreach ($file in $files) {
+        $relativeFile = [IO.Path]::GetRelativePath($workspace, $file.FullName)
+        $copy = Join-Path $backupFolder $relativeFile
+        if ((Get-FileHash -LiteralPath $file.FullName).Hash -ne (Get-FileHash -LiteralPath $copy).Hash) {
+            throw "Copy verification failed: $relativeFile"
+        }
+    }
+}
+Push-Location (Join-Path $workspace 'licence-service')
+try {
+    npx wrangler d1 export loa-licences --remote --output (Join-Path $backupFolder 'loa-licences.sql')
+    if ($LASTEXITCODE -ne 0) { throw 'Database export failed; backup is incomplete.' }
+} finally { Pop-Location }
+if ((Get-Item -LiteralPath (Join-Path $backupFolder 'loa-licences.sql')).Length -eq 0) {
+    throw 'The database export is empty.'
+}
+$manifest = @(Get-ChildItem -LiteralPath $backupFolder -File -Recurse -Force | ForEach-Object {
+    [pscustomobject]@{
+        Path = [IO.Path]::GetRelativePath($backupFolder, $_.FullName)
+        SHA256 = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash
+    }
+})
+$manifest | ConvertTo-Json -Depth 3 | Set-Content -LiteralPath (Join-Path $backupFolder 'BACKUP-SHA256.json') -Encoding utf8
+'Local files copied and verified; D1 exported. Worker SIGNING_JWK is NOT included.' |
+    Set-Content -LiteralPath (Join-Path $backupFolder 'BACKUP-COMPLETE.txt') -Encoding utf8
+Write-Output "Private backup completed: $backupFolder"
+```
+
+If Cloudflare rejects the export, use the [Cloudflare troubleshooting checklist](#service), then rerun the backup into a new dated folder. Export is a read operation, but Cloudflare notes that database requests may be queued during an export; choose a quiet time. [Cloudflare D1 import/export documentation](https://developers.cloudflare.com/d1/best-practices/import-export-data/).
+
+#### Verify a saved backup
+
+Replace the folder below with the dated backup you just made. This checks the saved checksum list without printing file contents. Periodically test restoration to a separate folder as well; matching hashes do not prove a complete service recovery.
+
+```powershell
+$ErrorActionPreference = 'Stop'
+$backupFolder = 'E:\LOA-Backups\LOA-private-YYYYMMDD-HHMMSS'
+if (-not (Test-Path -LiteralPath (Join-Path $backupFolder 'BACKUP-COMPLETE.txt'))) {
+    throw 'This backup did not finish.'
+}
+$manifest = Get-Content -LiteralPath (Join-Path $backupFolder 'BACKUP-SHA256.json') -Raw | ConvertFrom-Json
+foreach ($entry in $manifest) {
+    $file = Join-Path $backupFolder $entry.Path
+    if ((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -ne $entry.SHA256) {
+        throw "Backup verification failed: $($entry.Path)"
+    }
+}
+Write-Output "Verified $(@($manifest).Count) backup files."
+```
+
+#### Restore after replacing the build machine
+
+1. Verify the selected backup, then clone this private repository and install the prerequisites listed in its root `README.md`. Restore the main audit repository separately.
+2. Copy the saved workspace files back to the same relative paths in the new `D:\M365-LOA-Secure-Build` checkout. Use your actual `client-config.json` and `wrangler.jsonc`, not the example files. Restrict access to the restored private folder to your Windows account; copied files inherit destination permissions.
+3. Run `scripts\Initialize-Workspace.ps1` only to create any missing local manual files, enable the hook with `git config core.hooksPath .githooks`, and regenerate the HTML with `python render-maintainer-guide.py`.
+4. Sign in to GitHub and Wrangler again. If the existing Cloudflare service/database still exists, keep using it; replacing the PC does not require importing the SQL backup or redeploying the service.
+5. Run `Manage-LoaLicence.ps1 -Action List` from the `licence-service` folder and check a known company's EXE with `--licence-check`. Confirm the known licence IDs and current statuses before creating a new package.
+6. If the database itself was lost, restore the SQL into a separate, empty recovery database first and validate it before changing the production binding. Do not import an old dump over the live database: it can conflict with current records and reinstate old status/expiry values. Reconcile revocations and deletions made after the backup. Follow the Cloudflare import documentation linked above.
+
+#### Recovery limit: the Worker signing secret
+
+The existing `SIGNING_JWK` was uploaded directly to Cloudflare without retaining a local private-key copy. **It is not in GitHub, these local backups or the D1 SQL export.** Cloudflare does not provide the stored secret value through its normal dashboard or Wrangler management commands. See [Cloudflare Worker secrets](https://developers.cloudflare.com/workers/configuration/secrets/).
+
+Keep the existing Worker and its signing secret intact during a PC restore. Do not rerun `setup-signing.mjs` to fix authentication or recovery: a new signing key would not match the public key embedded in existing EXEs. If the Worker secret is lost and no separate original signing-key backup exists, recovery requires a planned key transition and replacement EXEs. This backup procedure protects the local files and database; it does not by itself provide full recovery from loss of the Cloudflare signing secret.
+
 ''')]
     return sections

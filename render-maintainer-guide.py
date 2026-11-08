@@ -40,7 +40,7 @@ def render():
 
 See [Licence keys](#licences) for status commands and [Cloudflare](#service) for authentication and recovery notes.
 '''),
-        ('reference','Reference','Workspace, backups and manual maintenance',old['reference'])
+        ('reference','GitHub & backups','GitHub, private backups and workspace maintenance',old['reference'])
     ]
     md=MarkdownIt('commonmark',{'html':False}).enable('table')
     intro=r'''
@@ -49,6 +49,7 @@ See [Licence keys](#licences) for status commands and [Cloudflare](#service) for
 1. **Source updated?** Start with [Build release](#build) to find the tested commit and rebuild the EXE.
 2. **Ready to deliver?** Use [Company ZIP](#company) to package the EXE and the company's key into one file.
 3. **Need to change access?** Use [Licence keys](#licences) to list, revoke or reactivate a key.
+4. **Changed the tooling or private files?** Use [GitHub & backups](#reference) to save source changes and protect the private recovery files.
 
 The separate **auditor guide is `INSTRUCTIONS.html` inside the customer ZIP**. It explains setup and running LOA. This maintainer manual stays on the private build machine and is not included in customer packages.
 
