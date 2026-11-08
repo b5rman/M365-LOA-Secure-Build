@@ -120,3 +120,5 @@
 /launcher/payload.bin
 
 /checks/
+
+!/scripts/Install-RunnerService.ps1

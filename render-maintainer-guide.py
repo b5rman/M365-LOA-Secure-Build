@@ -79,7 +79,7 @@ Copy buttons copy commands only; run them yourself in **PowerShell 7**. No comma
     if count!=1:raise ValueError('Manual header template changed')
     values={'FONTS':(ROOT/'instructions-fonts.css').read_text(encoding='utf-8'),'THEME_TOKENS':theme,'LOGO':logo,'TITLE':'Secure maintainer manual','NAVIGATION':''.join(nav),'CONTENT':body,'README_SHA256':hashlib.sha256((maintainer+licence).encode()).hexdigest()}
     for key,value in values.items():document=document.replace('{{'+key+'}}',value)
-    if re.search(r'\{\{[A-Z_]+\}\}',document):raise ValueError('Unresolved manual template token')
+    if re.search(r'\{\{[A-Z0-9_]+\}\}',document):raise ValueError('Unresolved manual template token')
     target=ROOT/'MAINTAINER-GUIDE.html';target.write_text(document,encoding='utf-8',newline='\n')
     print(f'Created {target}: {len(sections)} sections, {body.count("Copy commands")} copy buttons.')
     return target

@@ -14,7 +14,7 @@ class ManualParser(HTMLParser):
 
 def validate_manual(document):
     parser=ManualParser();parser.feed(document)
-    if re.search(r'\{\{[A-Z_]+\}\}',document): raise ValueError('Unresolved manual template token')
+    if re.search(r'\{\{[A-Z0-9_]+\}\}',document): raise ValueError('Unresolved manual template token')
     if len(parser.ids)!=len(set(parser.ids)): raise ValueError('Duplicate manual section ID')
     if set(parser.targets)-set(parser.ids): raise ValueError('Broken manual navigation target')
     if not {'overview','build','company','licences','test','service','troubleshooting','reference'}<=set(parser.ids):

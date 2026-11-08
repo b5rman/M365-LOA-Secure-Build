@@ -154,15 +154,17 @@ For code changes, use the same local command that GitHub runs. Running the comma
 
 The command tests a temporary source-only copy and leaves the operational files alone. It checks source syntax, the publication guard, release/service/packaging behavior, native licence validation using temporary test keys, and generic manual generation. It stops at the first failure. The final status and individual logs are in `checks\runs\<timestamp>\summary.json` and the adjacent `.log` files. Fix any failed stage and rerun the command.
 
-GitHub runs this same command on your dedicated self-hosted Windows runner for your own pull requests originating from this repository. Forks and other actors are skipped. The PC must be awake, online and signed in; jobs queue while it is offline. A local run is optional before pushing; it helps catch errors earlier. There is no extra automatic run after merging. Do not merge until **Secure checks** passes and you have reviewed any Cubic findings. The current GitHub plan does not enforce required checks for this private repository; GitHub Pro would be needed to enforce that rule. No subscription change is part of this setup.
+GitHub runs this same command on your dedicated self-hosted Windows runner for your own pull requests originating from this repository. Forks and other actors are skipped. The PC must be awake and online; jobs queue while it is offline. The Windows service can run without you being signed in. A local run is optional before pushing; it helps catch errors earlier. There is no extra automatic run after merging. Do not merge until **Secure checks** passes and you have reviewed any Cubic findings. The current GitHub plan does not enforce required checks for this private repository; GitHub Pro would be needed to enforce that rule. No subscription change is part of this setup.
 
-The runner is installed separately at `D:\GitHub-Runners\M365-LOA-Secure-Build`; its label is `loa-secure-build`. It starts through the **LOA Secure GitHub Runner** shortcut in your Windows Startup folder when you sign in. There is no administrator-level service. Check its status in GitHub **Settings > Actions > Runners**. To start it manually:
+The runner is installed separately at `D:\GitHub-Runners\M365-LOA-Secure-Build`; its label is `loa-secure-build`. It runs as **Network Service** through a Windows service, with explicit access denied to the main audit and private build/customer installation folders. Each GitHub job verifies this identity and isolation before testing. The workflow's owner filter is an extra precaution; it cannot replace account isolation because PRs can modify workflow code.
+
+The service starts with Windows and does not require you to stay signed in. Check its status in GitHub **Settings > Actions > Runners** or Windows **Services**. For first-time restricted service setup when the runner is idle, open **PowerShell 7 as Administrator** under your GitHub-authenticated maintainer account and run:
 
 ```powershell
-& 'D:\GitHub-Runners\M365-LOA-Secure-Build\Start-Runner.ps1'
+& 'D:\M365-LOA-Secure-Build\scripts\Install-RunnerService.ps1'
 ```
 
-Its `_work` folder contains disposable job checkouts and `_diag` contains runner diagnostics. Keep customer data and production keys out of that folder, and never commit the runner's registration credentials. To disable startup, remove only its named shortcut from `shell:startup`; this does not stop an already running job. Let jobs finish before maintaining the runner.
+This is a one-time provisioning command and records a marker outside the job-writable runner folder. It refuses later attempts. For recovery, use fresh verified runner binaries and dependencies; never execute previously job-writable tools as Administrator or bypass the marker. It expects the official runner package already installed in the separate runner directory. It prepares service-specific dependencies and access permissions, registers the service and removes the old sign-in shortcut. Its result and diagnostics are stored there as `service-install-result.json` and `service-install.log`. The `_work` folder contains disposable job checkouts and `_diag` contains runner diagnostics. Keep customer data out of that folder and never commit runner registration credentials. Starting/stopping the service requires administrator rights; let jobs finish before maintenance.
 
 The workflow uses your PC's compute, uploads no artifacts or caches, and has no GitHub-hosted fallback. GitHub currently lists self-hosted execution as free. [GitHub Actions billing](https://docs.github.com/en/billing/concepts/product-billing/github-actions).
 
@@ -219,7 +221,7 @@ Confirm GitHub shows the change on `main` and Git reports no uncommitted changes
 
 ### Back up the private files separately
 
-GitHub deliberately excludes operational files. Make a private backup after issuing a key, changing its status/expiry, creating a company package, changing configuration, and before cleanup or a machine migration. Keep dated versions on encrypted storage outside this workspace and keep another protected copy on a separate device or backup service. A normal ZIP is not encrypted.
+GitHub deliberately excludes operational files. Make a private backup after issuing or deleting a key, changing its status/expiry, creating a company package, changing configuration, and before cleanup or a machine migration. Keep dated versions on encrypted storage outside this workspace and keep another protected copy on a separate device or backup service. A normal ZIP is not encrypted.
 
 | Item | Why keep it? |
 | --- | --- |

@@ -26,6 +26,33 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Verify restricted runner identity and workspace isolation
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ([Security.Principal.WindowsIdentity]::GetCurrent().User.Value -ne 'S-1-5-20') {
+            throw 'This job must run as Network Service, not as the maintainer account.'
+          }
+          foreach ($privateRoot in @('D:\M365-LOA-Secure-Build','D:\M365-LOA-v2','D:\M365-LOA-Secure','D:\M365-LOA-Colleagues')) {
+            try { Get-ChildItem -LiteralPath $privateRoot -Force -ErrorAction Stop | Select-Object -First 1 | Out-Null }
+            catch [System.UnauthorizedAccessException] { continue }
+            catch [System.Management.Automation.ItemNotFoundException] { continue }
+            throw "Runner can access private workspace: $privateRoot"
+          }
+          $probes = @(Get-Content -LiteralPath 'D:\GitHub-Runners\M365-LOA-Secure-Build\isolation-probes.json' -Raw | ConvertFrom-Json)
+          if ($probes.Count -eq 0) { throw 'Missing sensitive-file isolation probes.' }
+          foreach ($path in $probes) {
+            try { $handle = [IO.File]::Open($path, 'Open', 'Read', 'ReadWrite') }
+            catch [System.UnauthorizedAccessException] { continue }
+            catch [System.IO.FileNotFoundException] { continue }
+            catch [System.IO.DirectoryNotFoundException] { continue }
+            $handle.Dispose()
+            throw 'Runner can open a protected sensitive file; inspect its permissions.'
+          }
+          if ($env:GH_TOKEN -or $env:GITHUB_TOKEN -or $env:CLOUDFLARE_API_TOKEN) {
+            throw 'Unexpected external credential in runner environment.'
+          }
+          Write-Output 'Restricted service identity and private-workspace isolation verified.'
       - name: Run the same checks as the local maintainer
         shell: pwsh
         run: ./Invoke-Checks.ps1

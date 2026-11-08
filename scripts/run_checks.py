@@ -73,6 +73,9 @@ def run_stage(name, command, cwd, logs, results):
         raise CheckFailure(f'{name} failed. Log: {Path(logs) / filename}')
 
 def main():
+    if sys.platform != 'win32' or sys.version_info < (3, 12):
+        print('Use Windows and Python 3.12 or newer.', file=sys.stderr)
+        return 1
     root = Path(__file__).resolve().parents[1]
     stamp = datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%SZ')
     logs = root / 'checks' / 'runs' / (stamp + '-' + uuid.uuid4().hex[:8])
@@ -84,8 +87,6 @@ def main():
     report = {'started_at': stamp, 'status': 'failed', 'stages': []}
     print(f'Secure checks: temporary source-only copy; logs: {logs}', flush=True)
     try:
-        if sys.platform != 'win32' or sys.version_info < (3, 12):
-            raise CheckFailure('Use Windows and Python 3.12 or newer.')
         for tool in ['git', 'node', 'pwsh', 'dotnet']:
             if not shutil.which(tool):
                 raise CheckFailure(f'Missing prerequisite: {tool}. See README.md.')

@@ -1,6 +1,9 @@
 from pathlib import Path
 import json, subprocess, sys, tempfile, unittest
 from scripts.run_checks import create_snapshot, run_stage, CheckFailure
+from scripts import run_checks
+from scripts.check_manual import validate_manual
+from unittest.mock import patch
 
 class CheckRunnerTests(unittest.TestCase):
     def setUp(self):
@@ -37,6 +40,15 @@ class CheckRunnerTests(unittest.TestCase):
             self.git('add','repository-files.json','linked/safe.py')
             with self.assertRaises(CheckFailure):create_snapshot(self.source,self.root/'snapshot')
         finally:link.rmdir()
+    def test_old_python_reports_prerequisite_before_junction_api(self):
+        with patch.object(run_checks.sys,'version_info',(3,11,0)), patch.object(Path,'is_junction',side_effect=AssertionError('unavailable API used')):
+            self.assertEqual(run_checks.main(),1)
+    def test_manual_rejects_unresolved_placeholder_with_digits(self):
+        ids=['overview','build','company','licences','test','service','troubleshooting','reference']
+        document=''.join('<section id="'+value+'"></section>' for value in ids)+'<button class="copy-btn"></button>'*12
+        validate_manual(document)
+        with self.assertRaisesRegex(ValueError,'Unresolved'):
+            validate_manual(document+'{{README_SHA256}}')
     def test_failed_stage_is_recorded_and_fails(self):
         log=self.root/'logs';log.mkdir();results=[]
         with self.assertRaises(CheckFailure):run_stage('intentional failure',[sys.executable,'-c','print("failure evidence");raise SystemExit(7)'],self.source,log,results)

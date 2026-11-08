@@ -40,7 +40,7 @@ The command creates a temporary source-only Git checkout from your tracked worki
 
 - Publication guard and its nine self-tests.
 - Syntax checks for all tracked Python, JavaScript and PowerShell sources.
-- The 52 existing release/service/packaging tests plus five runner regression tests.
+- The 52 existing release/service/packaging tests plus seven runner/manual regression tests.
 - Native C# licence verification and HTTP failure tests, with generated temporary keys and mocked transport.
 - Generic maintainer-manual generation and checks for sections, internal links and copy buttons.
 
@@ -60,13 +60,17 @@ The runner uses the PC's installed Python (3.12+), Node 24, PowerShell 7 and .NE
 
 The private runner installation is `D:\GitHub-Runners\M365-LOA-Secure-Build`, separate from the repository and its private operational files. Its label is `loa-secure-build`; its `_work` folder holds disposable GitHub checkouts. Do not put keys or customer files there. Runner registration credentials belong to that installation and must never be copied into Git or a customer ZIP.
 
-It runs under your normal Windows user account and starts through a Startup shortcut when you sign in. The PC must be awake, online and signed in; jobs queue while the runner is offline. There is no administrator-level Windows service. To start it manually, run:
+It runs as the built-in **Network Service** account through a Windows service, rather than as your Windows user. The installer grants that account access to the runner folder and explicitly denies it the Secure build workspace, main audit workspace and older Secure/Colleagues installations. The workflow verifies the service identity and denied workspace access before testing. The owner/same-repository condition is an additional filter, not the security boundary: PR authors can edit workflow files.
+
+The service starts with Windows. Your PC must be awake and online; you do not need to remain signed in. For first-time restricted service setup, open **PowerShell 7 as Administrator** under the maintainer account already authenticated to GitHub CLI, then run:
 
 ```powershell
-& 'D:\GitHub-Runners\M365-LOA-Secure-Build\Start-Runner.ps1'
+& 'D:\M365-LOA-Secure-Build\scripts\Install-RunnerService.ps1'
 ```
 
-Use GitHub **Repository Settings > Actions > Runners** to check its online/busy status. The runner's `_diag` directory contains connection diagnostics, and each job prints its check-summary path. Do not share those directories wholesale. Before changing the runner installation, let the active job finish. To disable automatic startup, remove only the **LOA Secure GitHub Runner** shortcut from your Windows Startup folder (`shell:startup`). That does not unregister the runner or stop an already running process; use GitHub's runner removal instructions when retiring the machine.
+Run this only when the runner is idle. This is a one-time provisioning command: it records a marker outside the job-writable runner folder and refuses later attempts. For recovery, provision fresh verified runner binaries and dependencies; never run a previously job-writable interpreter or config.cmd as Administrator. Inspect installation errors before proceeding; do not bypass the marker. The script requires the official runner package to be already installed at the path above, verifies repository identity, prepares its own Python environment, restricts its access, and registers a Network Service runner. It removes the old sign-in shortcut. It does not modify the other runners on this PC. Registration tokens are requested at runtime and are never stored in the repository.
+
+Use GitHub **Repository Settings > Actions > Runners** to see online/busy status. Windows **Services** controls start/stop/restart; the service name is in `service-install-result.json` in the runner folder. Stopping/starting it needs administrator rights. Installation diagnostics are in `service-install.log`, runner diagnostics in `_diag`, and each job prints its check-summary path. Let active jobs finish before maintenance. When retiring the PC, remove the runner using GitHub's documented runner-removal process.
 
 Wait for **Secure checks** to pass before merging. GitHub reported that enforcing branch protection for this private repository requires upgrading the current plan; until enabled, this is a maintainer rule rather than a GitHub-enforced merge block. Keep the repository private.
 
