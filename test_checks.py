@@ -49,6 +49,18 @@ class CheckRunnerTests(unittest.TestCase):
         validate_manual(document)
         with self.assertRaisesRegex(ValueError,'Unresolved'):
             validate_manual(document+'{{README_SHA256}}')
+    def test_installer_refuses_existing_service_before_elevated_operations(self):
+        installer=Path(__file__).parent/'scripts/Install-RunnerService.ps1'
+        harness=self.root/'installer-guard.ps1'
+        harness.write_text(r'''param($installer)
+function Get-CimInstance { [pscustomobject]@{ PathName='"D:\GitHub-Runners\M365-LOA-Secure-Build\bin\RunnerService.exe"' } }
+function Start-Transcript { throw 'Unexpected elevated operation' }
+$body=(Get-Content -LiteralPath $installer -Raw).Replace('#Requires -RunAsAdministrator','').Replace('$sourceRoot=Split-Path -Parent $PSScriptRoot','$sourceRoot=$env:TEMP')
+try { & ([scriptblock]::Create($body)); throw 'Installer did not refuse existing service' }
+catch { if ($_.Exception.Message -notlike '*already registered*') { Write-Error $_; exit 1 } }
+''',encoding='utf-8')
+        result=subprocess.run(['pwsh','-NoProfile','-File',str(harness),str(installer)],capture_output=True,text=True)
+        self.assertEqual(result.returncode,0,result.stdout+result.stderr)
     def test_failed_stage_is_recorded_and_fails(self):
         log=self.root/'logs';log.mkdir();results=[]
         with self.assertRaises(CheckFailure):run_stage('intentional failure',[sys.executable,'-c','print("failure evidence");raise SystemExit(7)'],self.source,log,results)

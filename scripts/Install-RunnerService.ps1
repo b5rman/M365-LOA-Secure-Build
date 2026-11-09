@@ -6,6 +6,10 @@ $ErrorActionPreference='Stop'
 $runnerRoot='D:\GitHub-Runners\M365-LOA-Secure-Build'
 $repository='b5rman/M365-LOA-Secure-Build'
 $runnerName='DESKTOP-LOA-Secure'
+# SCM state survives a fresh source clone or loss of the local marker. Jobs cannot
+# remove this administrator-managed service to trick a later elevated repair.
+$existingService=@(Get-CimInstance Win32_Service -ErrorAction Stop | Where-Object { $_.PathName -like ('*'+$runnerRoot+'\bin\RunnerService.exe*') })
+if($existingService.Count){throw 'Runner service already registered. Use a fresh verified installation; do not execute existing job-writable tools as Administrator.'}
 $sourceRoot=Split-Path -Parent $PSScriptRoot
 $provisionMarker=Join-Path $sourceRoot 'docs\runner-service-provisioned.json'
 if(Test-Path -LiteralPath $provisionMarker){throw 'This first-time installer has already granted runner access. Never repair by executing existing runner-writable tools as Administrator. Provision a fresh verified installation instead.'}
