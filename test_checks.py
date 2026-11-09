@@ -82,6 +82,21 @@ catch { if ($_.Exception.Message -notlike "*$expected*") { Write-Error $_; exit 
                 (docs/'runner-service-provisioned.json').write_text(json.dumps({'serviceAccessGranted':granted}))
                 result=subprocess.run(['pwsh','-NoProfile','-File',str(harness),str(installer),expected],capture_output=True,text=True,env={**os.environ,'LOA_INSTALLER_TEST_ROOT':str(self.source)})
                 self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+    def test_isolation_verifier_rejects_readable_files_and_unexpected_errors(self):
+        verifier=Path(__file__).parent/'scripts/Test-RunnerIsolation.ps1'
+        harness=self.root/'verify-isolation.ps1'
+        fixture=self.root/'readable.txt';fixture.write_text('synthetic')
+        harness.write_text(r'''param($verifier,$fixture)
+$ErrorActionPreference='Stop'
+. $verifier
+try { Assert-RunnerFileIsolation -Paths @($fixture); throw 'accepted readable file' }
+catch { if($_.Exception.Message -notlike '*can open*'){throw} }
+Assert-RunnerFileIsolation -Paths @($fixture+'.missing')
+try { Assert-RunnerFileIsolation -Paths @('invalid'+[char]0+'path'); throw 'accepted invalid path' }
+catch { if($_.Exception.Message -eq 'accepted invalid path'){throw} }
+''',encoding='utf-8')
+        result=subprocess.run(['pwsh','-NoProfile','-File',str(harness),str(verifier),str(fixture)],capture_output=True,text=True)
+        self.assertEqual(result.returncode,0,result.stdout+result.stderr)
     def test_failed_stage_is_recorded_and_fails(self):
         log=self.root/'logs';log.mkdir();results=[]
         with self.assertRaises(CheckFailure):run_stage('intentional failure',[sys.executable,'-c','print("failure evidence");raise SystemExit(7)'],self.source,log,results)

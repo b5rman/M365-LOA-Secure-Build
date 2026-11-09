@@ -68,6 +68,7 @@
   "requirements.txt",
   "scripts/Initialize-Workspace.ps1",
   "scripts/Install-RunnerService.ps1",
+  "scripts/Test-RunnerIsolation.ps1",
   "scripts/check_manual.py",
   "scripts/check_repository.py",
   "scripts/check_syntax.ps1",

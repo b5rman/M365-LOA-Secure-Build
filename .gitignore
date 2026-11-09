@@ -122,3 +122,4 @@
 /checks/
 
 !/scripts/Install-RunnerService.ps1
+!/scripts/Test-RunnerIsolation.ps1
