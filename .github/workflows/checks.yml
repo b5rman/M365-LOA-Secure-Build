@@ -28,7 +28,7 @@ jobs:
           persist-credentials: false
       - name: Verify restricted runner identity and workspace isolation
         shell: pwsh
-        run: ./scripts/Test-RunnerIsolation.ps1
+        run: pwsh -NoProfile -NonInteractive -File ./scripts/Test-RunnerIsolation.ps1
       - name: Run the same checks as the local maintainer
         shell: pwsh
         run: ./Invoke-Checks.ps1

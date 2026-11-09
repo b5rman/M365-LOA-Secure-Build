@@ -91,12 +91,84 @@ $ErrorActionPreference='Stop'
 . $verifier
 try { Assert-RunnerFileIsolation -Paths @($fixture); throw 'accepted readable file' }
 catch { if($_.Exception.Message -notlike '*can open*'){throw} }
-Assert-RunnerFileIsolation -Paths @($fixture+'.missing')
+try { Assert-RunnerFileIsolation -Paths @($fixture+'.missing'); throw 'accepted missing probe' }
+catch { if($_.Exception.Message -notlike '*probe file is missing*'){throw} }
 try { Assert-RunnerFileIsolation -Paths @('invalid'+[char]0+'path'); throw 'accepted invalid path' }
 catch { if($_.Exception.Message -eq 'accepted invalid path'){throw} }
 ''',encoding='utf-8')
         result=subprocess.run(['pwsh','-NoProfile','-File',str(harness),str(verifier),str(fixture)],capture_output=True,text=True)
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+    def test_installer_checks_trust_without_marker(self):
+        installer=Path(__file__).parent/'scripts/Install-RunnerService.ps1'
+        harness=self.root/'missing-marker.ps1'
+        harness.write_text(r'''param($installer)
+function Get-CimInstance { }
+function Get-Acl {
+    $acl=[Security.AccessControl.DirectorySecurity]::new()
+    $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new([Security.Principal.SecurityIdentifier]::new('S-1-5-20'),'FullControl','Allow'))
+    return $acl
+}
+function Start-Transcript { throw 'Unsafe elevated setup reached' }
+$body=(Get-Content -LiteralPath $installer -Raw).Replace('#Requires -RunAsAdministrator','').Replace('$sourceRoot=Split-Path -Parent $PSScriptRoot','$sourceRoot=$env:LOA_INSTALLER_TEST_ROOT')
+try { & ([scriptblock]::Create($body)); throw 'Unsafe setup accepted' }
+catch { if($_.Exception.Message -notlike '*Runner access was broadened*'){Write-Error $_;exit 1} }
+''',encoding='utf-8')
+        result=subprocess.run(['pwsh','-NoProfile','-File',str(harness),str(installer)],capture_output=True,text=True,env={**os.environ,'LOA_INSTALLER_TEST_ROOT':str(self.source)})
+        self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+    def test_isolation_rejects_write_only_access_without_changing_contents(self):
+        verifier=Path(__file__).parent/'scripts/Test-RunnerIsolation.ps1'
+        harness=self.root/'write-only.ps1';fixture=self.root/'write-only.txt';fixture.write_text('synthetic unchanged content')
+        harness.write_text(r'''param($verifier,$fixture)
+$ErrorActionPreference='Stop'
+. $verifier
+$file=Get-Item -LiteralPath $fixture
+$original=[IO.FileSystemAclExtensions]::GetAccessControl($file,[Security.AccessControl.AccessControlSections]::Access)
+try {
+    $acl=[Security.AccessControl.FileSecurity]::new()
+    $acl.SetAccessRuleProtection($true,$false)
+    $acl.SetAccessRule([Security.AccessControl.FileSystemAccessRule]::new([Security.Principal.WindowsIdentity]::GetCurrent().User,'Write','Allow'))
+    [IO.FileSystemAclExtensions]::SetAccessControl($file,$acl)
+    try { Assert-RunnerFileIsolation -Paths @($fixture); throw 'accepted write-only file' }
+    catch { if($_.Exception.Message -notlike '*for Write*'){throw} }
+} finally {
+    $restore=[Security.AccessControl.FileSecurity]::new()
+    $restore.SetSecurityDescriptorSddlForm($original.GetSecurityDescriptorSddlForm([Security.AccessControl.AccessControlSections]::Access),[Security.AccessControl.AccessControlSections]::Access)
+    [IO.FileSystemAclExtensions]::SetAccessControl($file,$restore)
+}
+''',encoding='utf-8')
+        result=subprocess.run(['pwsh','-NoProfile','-File',str(harness),str(verifier),str(fixture)],capture_output=True,text=True)
+        self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+        self.assertEqual(fixture.read_text(),'synthetic unchanged content')
+    def test_runner_readiness_requires_stable_service_and_online_registration(self):
+        installer=Path(__file__).parent/'scripts/Install-RunnerService.ps1';harness=self.root/'readiness.ps1'
+        harness.write_text(r'''param($installer,$mode)
+$ErrorActionPreference='Stop'
+$ast=[Management.Automation.Language.Parser]::ParseFile($installer,[ref]$null,[ref]$null)
+$definition=$ast.Find({param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Wait-RunnerReady'},$true)
+if(-not $definition){throw 'Missing runner readiness check'}
+Invoke-Expression $definition.Extent.Text
+$script:slept=0
+function Start-Sleep {param($Seconds) $script:slept+=$Seconds}
+function Get-Service { if($mode -eq 'stopped'){return @{Status='Stopped'}}; return @{Status='Running'} }
+function Fake-Gh {
+    $global:LASTEXITCODE=0
+    if($mode -eq 'api-error'){$global:LASTEXITCODE=1;return '{}'}
+    $state=if($mode -eq 'online'){'online'}else{'offline'}
+    return (@{runners=@(@{name='test-runner';status=$state})}|ConvertTo-Json -Depth 4)
+}
+try {
+    Wait-RunnerReady -ServiceName 'test-service' -GhPath 'Fake-Gh' -Repository 'owner/repo' -RunnerName 'test-runner'
+    if($mode -ne 'online'){throw 'accepted unhealthy runner'}
+    if($script:slept -lt 10){throw 'did not wait for stable service'}
+} catch {
+    if($mode -eq 'online' -or $_.Exception.Message -eq 'accepted unhealthy runner'){throw}
+    if($_.Exception.Message -notmatch 'did not stay running|did not become online'){throw}
+}
+''',encoding='utf-8')
+        for mode in ['stopped','offline','api-error','online']:
+            with self.subTest(mode=mode):
+                result=subprocess.run(['pwsh','-NoProfile','-File',str(harness),str(installer),mode],capture_output=True,text=True)
+                self.assertEqual(result.returncode,0,result.stdout+result.stderr)
     def test_failed_stage_is_recorded_and_fails(self):
         log=self.root/'logs';log.mkdir();results=[]
         with self.assertRaises(CheckFailure):run_stage('intentional failure',[sys.executable,'-c','print("failure evidence");raise SystemExit(7)'],self.source,log,results)

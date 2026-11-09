@@ -40,7 +40,7 @@ The command creates a temporary source-only Git checkout from your tracked worki
 
 - Publication guard and its nine self-tests.
 - Syntax checks for all tracked Python, JavaScript and PowerShell sources.
-- The 52 existing release/service/packaging tests plus nine runner/manual regression tests.
+- The 52 existing release/service/packaging tests plus runner/manual regression tests.
 - Native C# licence verification and HTTP failure tests, with generated temporary keys and mocked transport.
 - Generic maintainer-manual generation and checks for sections, internal links and copy buttons.
 

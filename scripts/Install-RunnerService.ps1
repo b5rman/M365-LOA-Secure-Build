@@ -6,6 +6,23 @@ $ErrorActionPreference='Stop'
 $runnerRoot='C:\GitHub-Runners\M365-LOA-Secure-Build'
 $repository='b5rman/M365-LOA-Secure-Build'
 $runnerName='DESKTOP-LOA-Secure'
+function Wait-RunnerReady {
+    param([string]$ServiceName,[string]$GhPath,[string]$Repository,[string]$RunnerName)
+    # A transient Running state is not readiness. Observe a stable service first.
+    Start-Sleep -Seconds 10
+    for($attempt=0;$attempt -lt 30;$attempt++){
+        if((Get-Service -Name $ServiceName -ErrorAction Stop).Status -ne 'Running'){
+            throw 'Runner service did not stay running after start.'
+        }
+        try {
+            $registered=& $GhPath api "repos/$Repository/actions/runners" | ConvertFrom-Json
+            if($LASTEXITCODE -eq 0 -and @($registered.runners | Where-Object { $_.name -eq $RunnerName -and $_.status -eq 'online' }).Count -eq 1){return}
+        } catch { # Allow transient API errors only within this bounded readiness wait.
+        }
+        Start-Sleep -Seconds 2
+    }
+    throw 'Runner did not become online within the readiness timeout.'
+}
 # SCM state survives a fresh source clone or loss of the local marker. Jobs cannot
 # remove this administrator-managed service to trick a later elevated repair.
 $existingService=@(Get-CimInstance Win32_Service -ErrorAction Stop | Where-Object { $_.PathName -like ('*'+$runnerRoot+'\bin\RunnerService.exe*') })
@@ -15,10 +32,11 @@ $provisionMarker=Join-Path $sourceRoot 'docs\runner-service-provisioned-C.json'
 if(Test-Path -LiteralPath $provisionMarker){
     $state=Get-Content -LiteralPath $provisionMarker -Raw | ConvertFrom-Json
     if($state.serviceAccessGranted -ne $false){throw 'Installer already granted runner access. Never execute existing runner-writable tools as Administrator; provision a fresh verified installation.'}
-    $trustedSids=@([Security.Principal.WindowsIdentity]::GetCurrent().User.Value,'S-1-5-18','S-1-5-32-544')
-    $allowedRules=(Get-Acl -LiteralPath $runnerRoot).GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier]) | Where-Object AccessControlType -eq 'Allow'
-    if(@($allowedRules | Where-Object { $_.IdentityReference.Value -notin $trustedSids }).Count){throw 'Runner access was broadened; pre-grant resume is unsafe.'}
 }
+# Always validate the runner root, including a first run or a lost marker.
+$trustedSids=@([Security.Principal.WindowsIdentity]::GetCurrent().User.Value,'S-1-5-18','S-1-5-32-544')
+$allowedRules=(Get-Acl -LiteralPath $runnerRoot).GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier]) | Where-Object AccessControlType -eq 'Allow'
+if(@($allowedRules | Where-Object { $_.IdentityReference.Value -notin $trustedSids }).Count){throw 'Runner access was broadened; pre-grant resume is unsafe.'}
 Start-Transcript -LiteralPath (Join-Path $runnerRoot 'service-install.log') -Append | Out-Null
 try {
     foreach($path in @('C:\GitHub-Runners',$runnerRoot)) {
@@ -161,6 +179,7 @@ try {
     $actualSid=([Security.Principal.NTAccount]::new($service[0].StartName)).Translate([Security.Principal.SecurityIdentifier]).Value
     if($actualSid -ne 'S-1-5-20'){throw 'Runner is not configured as Network Service.'}
     Restart-Service -Name $service[0].Name -ErrorAction Stop
+    Wait-RunnerReady -ServiceName $service[0].Name -GhPath $gh -Repository $repository -RunnerName $runnerName
     $shortcut=Join-Path ([Environment]::GetFolderPath('Startup')) 'LOA Secure GitHub Runner.lnk'
     if(Test-Path -LiteralPath $shortcut){
         $link=(New-Object -ComObject WScript.Shell).CreateShortcut($shortcut)
