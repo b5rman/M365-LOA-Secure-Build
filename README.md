@@ -40,7 +40,7 @@ The command creates a temporary source-only Git checkout from your tracked worki
 
 - Publication guard and its nine self-tests.
 - Syntax checks for all tracked Python, JavaScript and PowerShell sources.
-- The 52 existing release/service/packaging tests plus eight runner/manual regression tests.
+- The 52 existing release/service/packaging tests plus nine runner/manual regression tests.
 - Native C# licence verification and HTTP failure tests, with generated temporary keys and mocked transport.
 - Generic maintainer-manual generation and checks for sections, internal links and copy buttons.
 
@@ -68,7 +68,7 @@ The service starts with Windows. Your PC must be awake and online; you do not ne
 & 'D:\M365-LOA-Secure-Build\scripts\Install-RunnerService.ps1'
 ```
 
-Run this only when the runner is idle. This is a one-time provisioning command: it records a marker outside the job-writable runner folder and refuses later attempts. It also checks Windows service registration before executing any runner tools, so a fresh checkout cannot bypass that protection. For recovery, provision fresh verified runner binaries and dependencies; never run a previously job-writable interpreter or config.cmd as Administrator. Inspect installation errors before proceeding; do not bypass the marker. The script requires the official runner package to be already installed at the path above, verifies repository identity, prepares its own Python environment, restricts its access, and registers a Network Service runner. It removes the old sign-in shortcut. It does not modify the other runners on this PC. Registration tokens are requested at runtime and are never stored in the repository.
+Run this only when the runner is idle. This is a one-time provisioning command: it records a marker outside the job-writable runner folder and refuses attempts after granting service access. A failed pre-grant attempt can resume only while the marker confirms no service access was granted, no service exists, and the runner ACL still grants access only to the maintainer, Administrators and SYSTEM. It also checks Windows service registration before executing any runner tools, so a fresh checkout cannot bypass that protection. For recovery, provision fresh verified runner binaries and dependencies; never run a previously job-writable interpreter or config.cmd as Administrator. Inspect installation errors before proceeding; do not bypass the marker. The script requires the official runner package to be already installed at the path above, verifies repository identity, prepares its own Python environment, restricts its access, and registers a Network Service runner. It removes the old sign-in shortcut. It does not modify the other runners on this PC. Registration tokens are requested at runtime and are never stored in the repository.
 
 Use GitHub **Repository Settings > Actions > Runners** to see online/busy status. Windows **Services** controls start/stop/restart; the service name is in `service-install-result.json` in the runner folder. Stopping/starting it needs administrator rights. Installation diagnostics are in `service-install.log`, runner diagnostics in `_diag`, and each job prints its check-summary path. Let active jobs finish before maintenance. When retiring the PC, remove the runner using GitHub's documented runner-removal process.
 

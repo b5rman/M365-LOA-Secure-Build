@@ -12,7 +12,13 @@ $existingService=@(Get-CimInstance Win32_Service -ErrorAction Stop | Where-Objec
 if($existingService.Count){throw 'Runner service already registered. Use a fresh verified installation; do not execute existing job-writable tools as Administrator.'}
 $sourceRoot=Split-Path -Parent $PSScriptRoot
 $provisionMarker=Join-Path $sourceRoot 'docs\runner-service-provisioned.json'
-if(Test-Path -LiteralPath $provisionMarker){throw 'This first-time installer has already granted runner access. Never repair by executing existing runner-writable tools as Administrator. Provision a fresh verified installation instead.'}
+if(Test-Path -LiteralPath $provisionMarker){
+    $state=Get-Content -LiteralPath $provisionMarker -Raw | ConvertFrom-Json
+    if($state.serviceAccessGranted -ne $false){throw 'Installer already granted runner access. Never execute existing runner-writable tools as Administrator; provision a fresh verified installation.'}
+    $trustedSids=@([Security.Principal.WindowsIdentity]::GetCurrent().User.Value,'S-1-5-18','S-1-5-32-544')
+    $allowedRules=(Get-Acl -LiteralPath $runnerRoot).GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier]) | Where-Object AccessControlType -eq 'Allow'
+    if(@($allowedRules | Where-Object { $_.IdentityReference.Value -notin $trustedSids }).Count){throw 'Runner access was broadened; pre-grant resume is unsafe.'}
+}
 Start-Transcript -LiteralPath (Join-Path $runnerRoot 'service-install.log') -Append | Out-Null
 try {
     foreach($path in @('D:\GitHub-Runners',$runnerRoot)) {
@@ -42,9 +48,11 @@ try {
 
     # Persist this outside the job-writable installation before granting service access.
     # A future repair must never execute a job-modified interpreter/config.cmd as admin.
-    $marker=[IO.File]::Open($provisionMarker,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
-    $marker.Dispose()
-    @{startedAt=(Get-Date).ToUniversalTime().ToString('o');runnerRoot=$runnerRoot} | ConvertTo-Json | Set-Content -LiteralPath $provisionMarker -Encoding utf8
+    if(-not(Test-Path -LiteralPath $provisionMarker)){
+        $marker=[IO.File]::Open($provisionMarker,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
+        $marker.Dispose()
+    }
+    @{startedAt=(Get-Date).ToUniversalTime().ToString('o');runnerRoot=$runnerRoot;serviceAccessGranted=$false} | ConvertTo-Json | Set-Content -LiteralPath $provisionMarker -Encoding utf8
     # Restrict the service independently of editable workflow conditions.
     $serviceSid=[Security.Principal.SecurityIdentifier]::new('S-1-5-20')
     $inherit=[Security.AccessControl.InheritanceFlags]'ContainerInherit, ObjectInherit'
@@ -52,6 +60,7 @@ try {
     foreach($privateRoot in @('D:\M365-LOA-Secure-Build','D:\M365-LOA-v2','D:\M365-LOA-Secure','D:\M365-LOA-Colleagues')){
         if(-not(Test-Path -LiteralPath $privateRoot)){continue}
         if((Get-Item -LiteralPath $privateRoot).Attributes -band [IO.FileAttributes]::ReparsePoint){throw "Private path is a link: $privateRoot"}
+        Write-Output "Restricting operational workspace: $privateRoot"
         $acl=Get-Acl -LiteralPath $privateRoot
         $acl.SetAccessRule([Security.AccessControl.FileSystemAccessRule]::new($serviceSid,'FullControl',$inherit,'None','Deny'))
         Set-Acl -LiteralPath $privateRoot -AclObject $acl
@@ -64,15 +73,21 @@ try {
         }
         foreach($file in $sensitive){
             if($file.Attributes -band [IO.FileAttributes]::ReparsePoint){throw 'Sensitive file is a link; inspect before provisioning.'}
-            $fileAcl=Get-Acl -LiteralPath $file.FullName
+            $fileAcl=[IO.FileSystemAclExtensions]::GetAccessControl($file,[Security.AccessControl.AccessControlSections]::Access)
             $fileAcl.SetAccessRule([Security.AccessControl.FileSystemAccessRule]::new($serviceSid,'FullControl','Deny'))
-            Set-Acl -LiteralPath $file.FullName -AclObject $fileAcl
+            try { [IO.FileSystemAclExtensions]::SetAccessControl($file,$fileAcl) }
+            catch [System.UnauthorizedAccessException] {
+                # Apply only the DACL through the native tool; never change ownership.
+                & "$env:SystemRoot\System32\icacls.exe" $file.FullName /deny '*S-1-5-20:(F)' /q
+                if($LASTEXITCODE -ne 0){throw "Cannot restrict sensitive file: $($file.FullName)"}
+            }
             $probes.Add($file.FullName)
         }
     }
     @($probes.ToArray()) | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $runnerRoot 'isolation-probes.json') -Encoding utf8
     $runnerAcl=Get-Acl -LiteralPath $runnerRoot
     $runnerAcl.SetAccessRule([Security.AccessControl.FileSystemAccessRule]::new($serviceSid,'FullControl',$inherit,'None','Allow'))
+    @{startedAt=(Get-Date).ToUniversalTime().ToString('o');runnerRoot=$runnerRoot;serviceAccessGranted=$true} | ConvertTo-Json | Set-Content -LiteralPath $provisionMarker -Encoding utf8
     Set-Acl -LiteralPath $runnerRoot -AclObject $runnerAcl
 
     # Stop only this installation; other existing audit runners are untouched.

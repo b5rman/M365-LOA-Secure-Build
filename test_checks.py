@@ -1,5 +1,5 @@
 from pathlib import Path
-import json, subprocess, sys, tempfile, unittest
+import json, os, subprocess, sys, tempfile, unittest
 from scripts.run_checks import create_snapshot, run_stage, CheckFailure
 from scripts import run_checks
 from scripts.check_manual import validate_manual
@@ -61,6 +61,27 @@ catch { if ($_.Exception.Message -notlike '*already registered*') { Write-Error 
 ''',encoding='utf-8')
         result=subprocess.run(['pwsh','-NoProfile','-File',str(harness),str(installer)],capture_output=True,text=True)
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+    def test_installer_resumes_only_before_service_access_is_granted(self):
+        installer=Path(__file__).parent/'scripts/Install-RunnerService.ps1'
+        docs=self.source/'docs';docs.mkdir()
+        harness=self.root/'resume-guard.ps1'
+        harness.write_text(r'''param($installer,$expected)
+function Get-CimInstance { }
+function Get-Acl {
+    $acl=[Security.AccessControl.DirectorySecurity]::new()
+    $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new([Security.Principal.WindowsIdentity]::GetCurrent().User,'FullControl','Allow'))
+    return $acl
+}
+function Start-Transcript { throw 'Safe pre-grant setup reached' }
+$body=(Get-Content -LiteralPath $installer -Raw).Replace('#Requires -RunAsAdministrator','').Replace('$sourceRoot=Split-Path -Parent $PSScriptRoot','$sourceRoot=$env:LOA_INSTALLER_TEST_ROOT')
+try { & ([scriptblock]::Create($body)); throw 'Unexpected installer completion' }
+catch { if ($_.Exception.Message -notlike "*$expected*") { Write-Error $_; exit 1 } }
+''',encoding='utf-8')
+        for granted,expected in [(False,'Safe pre-grant setup reached'),(True,'already granted runner access')]:
+            with self.subTest(granted=granted):
+                (docs/'runner-service-provisioned.json').write_text(json.dumps({'serviceAccessGranted':granted}))
+                result=subprocess.run(['pwsh','-NoProfile','-File',str(harness),str(installer),expected],capture_output=True,text=True,env={**os.environ,'LOA_INSTALLER_TEST_ROOT':str(self.source)})
+                self.assertEqual(result.returncode,0,result.stdout+result.stderr)
     def test_failed_stage_is_recorded_and_fails(self):
         log=self.root/'logs';log.mkdir();results=[]
         with self.assertRaises(CheckFailure):run_stage('intentional failure',[sys.executable,'-c','print("failure evidence");raise SystemExit(7)'],self.source,log,results)
