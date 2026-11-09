@@ -105,7 +105,7 @@ catch { if($_.Exception.Message -eq 'accepted invalid path'){throw} }
 function Get-CimInstance { }
 function Get-Acl {
     $acl=[Security.AccessControl.DirectorySecurity]::new()
-    $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new([Security.Principal.SecurityIdentifier]::new('S-1-5-20'),'FullControl','Allow'))
+    $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new([Security.Principal.SecurityIdentifier]::new('S-1-1-0'),'FullControl','Allow'))
     return $acl
 }
 function Start-Transcript { throw 'Unsafe elevated setup reached' }
