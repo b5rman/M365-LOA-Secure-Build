@@ -3,7 +3,7 @@
 [CmdletBinding()]
 param()
 $ErrorActionPreference='Stop'
-$runnerRoot='D:\GitHub-Runners\M365-LOA-Secure-Build'
+$runnerRoot='C:\GitHub-Runners\M365-LOA-Secure-Build'
 $repository='b5rman/M365-LOA-Secure-Build'
 $runnerName='DESKTOP-LOA-Secure'
 # SCM state survives a fresh source clone or loss of the local marker. Jobs cannot
@@ -11,7 +11,7 @@ $runnerName='DESKTOP-LOA-Secure'
 $existingService=@(Get-CimInstance Win32_Service -ErrorAction Stop | Where-Object { $_.PathName -like ('*'+$runnerRoot+'\bin\RunnerService.exe*') })
 if($existingService.Count){throw 'Runner service already registered. Use a fresh verified installation; do not execute existing job-writable tools as Administrator.'}
 $sourceRoot=Split-Path -Parent $PSScriptRoot
-$provisionMarker=Join-Path $sourceRoot 'docs\runner-service-provisioned.json'
+$provisionMarker=Join-Path $sourceRoot 'docs\runner-service-provisioned-C.json'
 if(Test-Path -LiteralPath $provisionMarker){
     $state=Get-Content -LiteralPath $provisionMarker -Raw | ConvertFrom-Json
     if($state.serviceAccessGranted -ne $false){throw 'Installer already granted runner access. Never execute existing runner-writable tools as Administrator; provision a fresh verified installation.'}
@@ -21,7 +21,7 @@ if(Test-Path -LiteralPath $provisionMarker){
 }
 Start-Transcript -LiteralPath (Join-Path $runnerRoot 'service-install.log') -Append | Out-Null
 try {
-    foreach($path in @('D:\GitHub-Runners',$runnerRoot)) {
+    foreach($path in @('C:\GitHub-Runners',$runnerRoot)) {
         if((Get-Item -LiteralPath $path).Attributes -band [IO.FileAttributes]::ReparsePoint){throw "Runner path is a link: $path"}
     }
     $settingsPath=Join-Path $runnerRoot '.runner'
@@ -143,7 +143,7 @@ try {
         if(Test-Path -LiteralPath '.runner'){
             $removeToken=(& $gh api --method POST "repos/$repository/actions/runners/remove-token" | ConvertFrom-Json).token
             if($LASTEXITCODE -ne 0 -or -not $removeToken){throw 'Cannot obtain runner removal token.'}
-            try { & '.\config.cmd' remove --unattended --token $removeToken; if($LASTEXITCODE -ne 0){throw 'Runner removal failed.'} }
+            try { & '.\config.cmd' remove --token $removeToken; if($LASTEXITCODE -ne 0){throw 'Runner removal failed.'} }
             finally {$removeToken=$null}
         }
         $registerToken=(& $gh api --method POST "repos/$repository/actions/runners/registration-token" | ConvertFrom-Json).token

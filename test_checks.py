@@ -53,7 +53,7 @@ class CheckRunnerTests(unittest.TestCase):
         installer=Path(__file__).parent/'scripts/Install-RunnerService.ps1'
         harness=self.root/'installer-guard.ps1'
         harness.write_text(r'''param($installer)
-function Get-CimInstance { [pscustomobject]@{ PathName='"D:\GitHub-Runners\M365-LOA-Secure-Build\bin\RunnerService.exe"' } }
+function Get-CimInstance { [pscustomobject]@{ PathName='"C:\GitHub-Runners\M365-LOA-Secure-Build\bin\RunnerService.exe"' } }
 function Start-Transcript { throw 'Unexpected elevated operation' }
 $body=(Get-Content -LiteralPath $installer -Raw).Replace('#Requires -RunAsAdministrator','').Replace('$sourceRoot=Split-Path -Parent $PSScriptRoot','$sourceRoot=$env:TEMP')
 try { & ([scriptblock]::Create($body)); throw 'Installer did not refuse existing service' }
@@ -79,7 +79,7 @@ catch { if ($_.Exception.Message -notlike "*$expected*") { Write-Error $_; exit 
 ''',encoding='utf-8')
         for granted,expected in [(False,'Safe pre-grant setup reached'),(True,'already granted runner access')]:
             with self.subTest(granted=granted):
-                (docs/'runner-service-provisioned.json').write_text(json.dumps({'serviceAccessGranted':granted}))
+                (docs/'runner-service-provisioned-C.json').write_text(json.dumps({'serviceAccessGranted':granted}))
                 result=subprocess.run(['pwsh','-NoProfile','-File',str(harness),str(installer),expected],capture_output=True,text=True,env={**os.environ,'LOA_INSTALLER_TEST_ROOT':str(self.source)})
                 self.assertEqual(result.returncode,0,result.stdout+result.stderr)
     def test_isolation_verifier_rejects_readable_files_and_unexpected_errors(self):

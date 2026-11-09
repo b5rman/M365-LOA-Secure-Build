@@ -1,7 +1,7 @@
 #Requires -Version 7.2
 [CmdletBinding()]
 param(
-    [string]$ProbeManifest='D:\GitHub-Runners\M365-LOA-Secure-Build\isolation-probes.json',
+    [string]$ProbeManifest='C:\GitHub-Runners\M365-LOA-Secure-Build\isolation-probes.json',
     [string]$ResultPath
 )
 $ErrorActionPreference='Stop'
@@ -20,6 +20,10 @@ if($MyInvocation.InvocationName -eq '.'){return}
 try {
     if([Security.Principal.WindowsIdentity]::GetCurrent().User.Value -ne 'S-1-5-20'){
         throw 'This check must run as Network Service.'
+    }
+    foreach($parent in @('C:\','C:\GitHub-Runners')){
+        try { Get-ChildItem -LiteralPath $parent -Force -ErrorAction Stop | Select-Object -First 1 | Out-Null }
+        catch { throw "Runner cannot list required parent directory: $parent. Review its access policy before installing." }
     }
     foreach($privateRoot in @('D:\M365-LOA-Secure-Build','D:\M365-LOA-v2','D:\M365-LOA-Secure','D:\M365-LOA-Colleagues')){
         try { Get-ChildItem -LiteralPath $privateRoot -Force -ErrorAction Stop | Select-Object -First 1 | Out-Null }
