@@ -58,7 +58,7 @@ The runner uses the PC's installed Python (3.12+), Node 24, PowerShell 7 and .NE
 
 ### Dedicated runner on the build PC
 
-The private runner installation is `D:\GitHub-Runners\M365-LOA-Secure-Build`, separate from the repository and its private operational files. Its label is `loa-secure-build`; its `_work` folder holds disposable GitHub checkouts. Do not put keys or customer files there. Runner registration credentials belong to that installation and must never be copied into Git or a customer ZIP.
+The private runner installation is `C:\GitHub-Runners\M365-LOA-Secure-Build`, separate from the repository and its private operational files. Its label is `loa-secure-build`; its `_work` folder holds disposable GitHub checkouts. Do not put keys or customer files there. Runner registration credentials belong to that installation and must never be copied into Git or a customer ZIP.
 
 It runs as the built-in **Network Service** account through a Windows service, rather than as your Windows user. The installer grants that account access to the runner folder and explicitly denies it the Secure build workspace, main audit workspace and older Secure/Colleagues installations. The workflow verifies the service identity and denied workspace access before testing. The owner/same-repository condition is an additional filter, not the security boundary: PR authors can edit workflow files.
 
