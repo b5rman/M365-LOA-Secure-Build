@@ -68,6 +68,7 @@ if([Security.Principal.WindowsIdentity]::GetCurrent().User.Value -eq 'S-1-5-20')
     New-Item -ItemType Directory $state|Out-Null
 }else{
 Initialize-RunnerProbeState -StateRoot $state | Out-Null
+Initialize-RunnerProbeState -StateRoot $state | Out-Null  # Reusing existing state must also work unelevated.
 $rules=(Get-Acl -LiteralPath $state).GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier])
 $network=@($rules|Where-Object {$_.IdentityReference.Value -eq 'S-1-5-20'})
 if($network.Count -ne 1 -or ($network[0].FileSystemRights -band [Security.AccessControl.FileSystemRights]::Write)){throw 'Runner can write protected state'}

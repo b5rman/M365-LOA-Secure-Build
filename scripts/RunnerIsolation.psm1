@@ -62,7 +62,7 @@ function Initialize-RunnerProbeState {
     foreach($sid in $trusted){$acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new([Security.Principal.SecurityIdentifier]::new($sid),'FullControl','ContainerInherit,ObjectInherit','None','Allow'))}
     $serviceSid=[Security.Principal.SecurityIdentifier]::new('S-1-5-20')
     $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($serviceSid,'ReadAndExecute','ContainerInherit,ObjectInherit','None','Allow'))
-    Set-Acl -LiteralPath $stateRoot -AclObject $acl
+    [IO.FileSystemAclExtensions]::SetAccessControl([IO.DirectoryInfo]::new($stateRoot),$acl)
     return $stateRoot
 }
 function Assert-RunnerRefreshReady {
@@ -102,9 +102,9 @@ function Invoke-RunnerProbeRefresh {
         Set-Content -LiteralPath $result -Value '{}' -Encoding utf8
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Test-RunnerIsolation.ps1') -Destination $verifier
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'RunnerIsolation.psm1') -Destination (Join-Path $stage 'RunnerIsolation.psm1')
-        $resultAcl=Get-Acl -LiteralPath $result
+        $resultAcl=[IO.FileSystemAclExtensions]::GetAccessControl([IO.FileInfo]::new($result),[Security.AccessControl.AccessControlSections]::Access)
         $resultAcl.SetAccessRule([Security.AccessControl.FileSystemAccessRule]::new($serviceSid,'Modify','Allow'))
-        Set-Acl -LiteralPath $result -AclObject $resultAcl
+        [IO.FileSystemAclExtensions]::SetAccessControl([IO.FileInfo]::new($result),$resultAcl)
         $action=New-ScheduledTaskAction -Execute 'C:\Program Files\PowerShell\7\pwsh.exe' -Argument ('-NoProfile -NonInteractive -File "'+$verifier+'" -ProbeManifest "'+$candidate+'" -ResultPath "'+$result+'"')
         $principal=New-ScheduledTaskPrincipal -UserId 'S-1-5-20' -LogonType ServiceAccount
         Register-ScheduledTask -TaskName $taskName -Action $action -Principal $principal -Force | Out-Null
@@ -166,9 +166,9 @@ function Invoke-ExistingRunnerProbeRefresh {
         ConvertTo-Json -InputObject $paths|Set-Content -LiteralPath $candidate -Encoding utf8
         Set-Content -LiteralPath $result -Value '{}' -Encoding utf8
         Set-Content -LiteralPath (Join-Path $stage 'expected-head.txt') -Value $head -Encoding utf8
-        $acl=Get-Acl -LiteralPath $result
+        $acl=[IO.FileSystemAclExtensions]::GetAccessControl([IO.FileInfo]::new($result),[Security.AccessControl.AccessControlSections]::Access)
         $acl.SetAccessRule([Security.AccessControl.FileSystemAccessRule]::new([Security.Principal.SecurityIdentifier]::new('S-1-5-20'),'Modify','Allow'))
-        Set-Acl -LiteralPath $result -AclObject $acl
+        [IO.FileSystemAclExtensions]::SetAccessControl([IO.FileInfo]::new($result),$acl)
         & gh workflow run checks.yml --repo $repository --ref $branch -f "isolation_request=$requestId"
         if($LASTEXITCODE -ne 0){throw 'Cannot dispatch verification. Refresh remains incomplete.'}
         Write-Host "Existing runner verification requested for $($paths.Count) sensitive paths; no file list was sent to GitHub."
