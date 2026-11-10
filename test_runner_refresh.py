@@ -13,7 +13,7 @@ $workspace=Join-Path $root 'workspace';New-Item -ItemType Directory $workspace |
 $key=Join-Path $workspace 'new.key';Set-Content -LiteralPath $key -Value 'synthetic'
 $plain=Join-Path $workspace 'safe.txt';Set-Content -LiteralPath $plain -Value 'ordinary'
 $paths=@(Get-RunnerProbePaths -PrivateRoots @($workspace))
-if($paths.Count -ne 1 -or $paths[0] -ne $key){throw 'Wrong discovery'}
+if($paths.Count -ne 1 -or $paths[0] -ne $key){throw ('Wrong discovery: expected '+$key+'; actual '+($paths|ConvertTo-Json -Compress))}
 Remove-Item -LiteralPath $key
 if(@(Get-RunnerProbePaths -PrivateRoots @($workspace)).Count -ne 0){throw 'Removed paths retained'}
 Set-Content -LiteralPath $key -Value 'synthetic'
