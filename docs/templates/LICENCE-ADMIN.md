@@ -22,7 +22,7 @@ To create a ready-to-send package containing the verified EXE and the company's 
 & 'D:\M365-LOA-Secure-Build\licence-service\New-CompanyPackage.ps1' -Company 'Example company'
 ```
 
-The command selects the latest completed release, verifies its ZIP and file checksums, and packages the company's key beside the EXE. It tests the EXE's online licence check without connecting to a tenant. It prints the finished ZIP path and licence ID. Send only that ZIP; the recipient extracts it and follows INSTRUCTIONS.html. No separate key attachment is needed.
+The command selects the ZIP in the most recently modified publication folder, verifies its completion receipt and ZIP/file checksums, and packages the company's key beside the EXE. If the newest candidate fails validation, packaging stops instead of choosing an older release. It tests the EXE's online licence check without connecting to a tenant. It prints the finished ZIP path and licence ID. Send only that ZIP; the recipient extracts it and follows INSTRUCTIONS.html. No separate key attachment is needed.
 
 The first package for a new company issues a key. Subsequent packages reuse the unique existing active key for the same company name, so one revocation covers those versions. If several matching keys exist, specify `-LicenceId '<licence UUID>'`. Revoked or expired keys stop packaging. Use Reactivate for a revoked key and SetExpiry to renew an expired key. The packaging command's `-ExpiresAt` option is supported only when issuing the first key; later expiry changes use Manage-LoaLicence.ps1.
 

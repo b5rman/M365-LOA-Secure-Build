@@ -4,8 +4,8 @@ param(
     [Parameter(Mandatory)][ValidateNotNullOrEmpty()][string]$Company,
     [string]$LicenceId,
     [string]$ReleaseZip,
-    [string]$ReleaseRoot,
-    [string]$ExpiresAt
+    [string]$ExpiresAt,
+    [string]$ReleaseRoot
 )
 $ErrorActionPreference='Stop'
 $packageArguments=@((Join-Path $PSScriptRoot 'package-company.mjs'),'--company',$Company)

@@ -102,7 +102,7 @@ Pass the same root to both commands:
 .\licence-service\New-CompanyPackage.ps1 -Company 'Example company' -ReleaseRoot 'E:\LOA-Releases'
 ```
 
-Packaging selects the latest verified release beneath that root's `published` directory. Add `-ReleaseZip '<full ZIP path>'` to select a particular release in that directory. Checksums, completion receipts and archive contents are still checked; external ZIPs and linked paths are rejected.
+Packaging selects the ZIP in the most recently modified publication folder beneath that root's `published` directory, then validates it. An invalid newest release stops packaging; it does not silently fall back to an older release. Add `-ReleaseZip '<full ZIP path>'` to select a particular release in that directory. Checksums, completion receipts and archive contents are still checked; external ZIPs and linked paths are rejected.
 
 ### Keep the workspace understandable
 
@@ -186,12 +186,20 @@ The workflow uses your PC's compute, uploads no artifacts or caches, and has no 
 After creating or removing releases, company packages, keys or sensitive audit files, open **PowerShell 7 as Administrator** and run:
 
 ```powershell
+$ErrorActionPreference = 'Stop'
+Stop-Service -Name 'actions.runner.b5rman-M365-LOA-Secure-Build.DESKTOP-LOA-Secure'
 & 'D:\M365-LOA-Secure-Build\scripts\Update-RunnerIsolation.ps1'
 ```
 
-Run it while the dedicated runner is idle. It discovers the current sensitive files, rejects links except dependency-directory aliases (`node_modules`) within the same protected root, and uses a temporary Network Service task to verify that each file cannot be opened for reading or writing. It does not read file contents or loosen workspace permissions. Only a successful verification replaces `C:\ProgramData\M365-LOA-Secure-Runner\isolation-probes.json`; a failed refresh preserves the previous list. That directory permits the runner to read the list but not change it. The task and temporary files are removed afterwards.
+Wait for active jobs to finish before stopping this dedicated runner. Keep it stopped if the refresh fails. Restart it only after the command confirms a successful refresh:
 
-If a refresh fails, inspect the reported permissions or linked path before retrying. Do not rerun the installation command, edit the probe list by hand, or relax the deny rules. Existing installations temporarily use the old list until the first successful refresh; the GitHub job prints a migration warning in that case. New installations use the protected list immediately.
+```powershell
+Start-Service -Name 'actions.runner.b5rman-M365-LOA-Secure-Build.DESKTOP-LOA-Secure'
+```
+
+The refresh discovers the current sensitive files, rejects links except dependency-directory aliases (`node_modules`) within the same protected root, and uses a temporary Network Service task to verify that each file cannot be opened for reading or writing. It does not read file contents or loosen workspace permissions. Only a successful verification replaces `C:\ProgramData\M365-LOA-Secure-Runner\isolation-probes.json`; a failed refresh preserves the previous list. That directory permits the runner to read the list but not change it. The task and temporary files are removed afterwards.
+
+If a refresh fails, keep the runner stopped until a refresh succeeds; then restart it with the command above. Inspect the reported permissions or linked path before retrying. Do not rerun the installation command, edit the probe list by hand, or relax the deny rules. Existing installations temporarily use the old list until the first successful refresh; the GitHub job prints a migration warning in that case. New installations use the protected list immediately.
 
 Release-affecting changes also need the full release command and its native/source/report checks before distributing a new EXE. This local check command does not deploy Cloudflare or run customer audits.
 

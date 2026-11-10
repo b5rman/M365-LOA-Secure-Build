@@ -31,7 +31,7 @@ function Get-RunnerProbePaths {
                     continue
                 }
                 if($item.PSIsContainer){$pending.Push($item.FullName);continue}
-                if($item.FullName -like '*\licence-service\private\*' -or $item.Extension -in @('.key','.pfx','.p12','.pem','.zip','.exe') -or $item.Name -in @('client-config.json','wrangler.jsonc','LOA-Connection.json','LOA-Engagement.json','BuildInfo.cs','payload.bin') -or $item.DirectoryName -like '*\output*'){
+                if($item.FullName -like '*\licence-service\private\*' -or $item.Extension -in @('.key','.pfx','.p12','.pem','.zip','.exe','.dll','.sqlite','.db') -or $item.Name -in @('client-config.json','wrangler.jsonc','LOA-Connection.json','LOA-Engagement.json','BuildInfo.cs','payload.bin') -or $item.DirectoryName -like '*\output*'){
                     [void]$found.Add($item.FullName)
                 }
             }

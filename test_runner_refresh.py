@@ -5,6 +5,7 @@ MODULE=Path(__file__).parent/'scripts/RunnerIsolation.psm1'
 class RunnerRefreshTests(unittest.TestCase):
     def test_refresh_discovery_and_publication_fail_closed(self):
         with tempfile.TemporaryDirectory(prefix='loa-refresh-test-') as scratch:
+            scratch=str(Path(scratch).resolve())  # Windows services may receive 8.3 TEMP paths.
             harness=Path(scratch)/'test.ps1'
             harness.write_text(r'''param($module,$root)
 $ErrorActionPreference='Stop'
@@ -14,6 +15,10 @@ $key=Join-Path $workspace 'new.key';Set-Content -LiteralPath $key -Value 'synthe
 $plain=Join-Path $workspace 'safe.txt';Set-Content -LiteralPath $plain -Value 'ordinary'
 $paths=@(Get-RunnerProbePaths -PrivateRoots @($workspace))
 if($paths.Count -ne 1 -or $paths[0] -ne $key){throw ('Wrong discovery: expected '+$key+'; actual '+($paths|ConvertTo-Json -Compress))}
+foreach($extension in @('.dll','.sqlite','.db')){Set-Content -LiteralPath (Join-Path $workspace ('generated'+$extension)) -Value 'synthetic'}
+$expanded=@(Get-RunnerProbePaths -PrivateRoots @($workspace))
+if($expanded.Count -ne 4){throw 'Generated binaries/databases omitted from probes'}
+foreach($extension in @('.dll','.sqlite','.db')){Remove-Item -LiteralPath (Join-Path $workspace ('generated'+$extension))}
 Remove-Item -LiteralPath $key
 if(@(Get-RunnerProbePaths -PrivateRoots @($workspace)).Count -ne 0){throw 'Removed paths retained'}
 Set-Content -LiteralPath $key -Value 'synthetic'
