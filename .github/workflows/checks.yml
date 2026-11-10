@@ -1,0 +1,41 @@
+name: Secure checks
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: secure-checks-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    name: Secure checks
+    if: github.actor == github.repository_owner && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: [self-hosted, Windows, X64, loa-secure-build]
+    timeout-minutes: 20
+    env:
+      PYTHONUTF8: '1'
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      DOTNET_NOLOGO: '1'
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Verify restricted runner identity and workspace isolation
+        shell: pwsh
+        run: pwsh -NoProfile -NonInteractive -File ./scripts/Test-RunnerIsolation.ps1
+      - name: Run the same checks as the local maintainer
+        shell: pwsh
+        run: ./Invoke-Checks.ps1
+      - name: Show diagnostic logs on failure
+        if: failure()
+        shell: pwsh
+        run: |
+          Get-ChildItem -Path checks/runs -Recurse -File -ErrorAction SilentlyContinue |
+            Where-Object { $_.Extension -in @('.log', '.json') } |
+            ForEach-Object { Write-Output "Log: $($_.Name)"; Get-Content -LiteralPath $_.FullName -Tail 100 }

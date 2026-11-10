@@ -90,6 +90,17 @@
 !/verify-memory-scenarios.ps1
 !/verify-reports.ps1
 
+# Shared local and GitHub checks.
+!/.github/
+!/.github/workflows/
+!/.github/workflows/checks.yml
+!/Invoke-Checks.ps1
+!/scripts/run_checks.py
+!/scripts/check_manual.py
+!/scripts/check_syntax.py
+!/scripts/check_syntax.ps1
+!/test_checks.py
+
 # Defense in depth for secrets and generated artifacts.
 **/private/
 **/.wrangler/
@@ -107,3 +118,8 @@
 /runtime-source/
 /launcher/BuildInfo.cs
 /launcher/payload.bin
+
+/checks/
+
+!/scripts/Install-RunnerService.ps1
+!/scripts/Test-RunnerIsolation.ps1

@@ -40,7 +40,7 @@ def render():
 
 See [Licence keys](#licences) for status commands and [Cloudflare](#service) for authentication and recovery notes.
 '''),
-        ('reference','Reference','Workspace, backups and manual maintenance',old['reference'])
+        ('reference','GitHub & backups','GitHub, private backups and workspace maintenance',old['reference'])
     ]
     md=MarkdownIt('commonmark',{'html':False}).enable('table')
     intro=r'''
@@ -49,6 +49,7 @@ See [Licence keys](#licences) for status commands and [Cloudflare](#service) for
 1. **Source updated?** Start with [Build release](#build) to find the tested commit and rebuild the EXE.
 2. **Ready to deliver?** Use [Company ZIP](#company) to package the EXE and the company's key into one file.
 3. **Need to change access?** Use [Licence keys](#licences) to list, revoke or reactivate a key.
+4. **Changed the tooling or private files?** Use [GitHub & backups](#reference) to save source changes and protect the private recovery files.
 
 The separate **auditor guide is `INSTRUCTIONS.html` inside the customer ZIP**. It explains setup and running LOA. This maintainer manual stays on the private build machine and is not included in customer packages.
 
@@ -78,7 +79,7 @@ Copy buttons copy commands only; run them yourself in **PowerShell 7**. No comma
     if count!=1:raise ValueError('Manual header template changed')
     values={'FONTS':(ROOT/'instructions-fonts.css').read_text(encoding='utf-8'),'THEME_TOKENS':theme,'LOGO':logo,'TITLE':'Secure maintainer manual','NAVIGATION':''.join(nav),'CONTENT':body,'README_SHA256':hashlib.sha256((maintainer+licence).encode()).hexdigest()}
     for key,value in values.items():document=document.replace('{{'+key+'}}',value)
-    if re.search(r'\{\{[A-Z_]+\}\}',document):raise ValueError('Unresolved manual template token')
+    if re.search(r'\{\{[A-Z0-9_]+\}\}',document):raise ValueError('Unresolved manual template token')
     target=ROOT/'MAINTAINER-GUIDE.html';target.write_text(document,encoding='utf-8',newline='\n')
     print(f'Created {target}: {len(sections)} sections, {body.count("Copy commands")} copy buttons.')
     return target
