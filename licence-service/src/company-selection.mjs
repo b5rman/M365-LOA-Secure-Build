@@ -11,3 +11,16 @@ export function chooseLicence(company,rows,id,expiry){
  if(expiry)throw Error('An existing key is being reused; use Manage-LoaLicence.ps1 -Action SetExpiry to change its expiry.');
  return found;
 }
+
+export function parsePackageOptions(args){
+  const options={};
+  for(let i=0;i<args.length;i+=2){
+    const name=args[i],value=args[i+1];
+    if(!['--company','--licence-id','--release-zip','--release-root','--expires-at'].includes(name)||value===undefined||Object.hasOwn(options,name))throw Error('Invalid company packaging arguments');
+    options[name]=value;
+  }
+  return options;
+}
+export function inspectionArgs(options){
+  return ['inspect',...['--release-root','--release-zip'].flatMap(name=>options[name]?[name,options[name]]:[])];
+}

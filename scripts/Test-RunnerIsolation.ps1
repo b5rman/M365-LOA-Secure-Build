@@ -1,7 +1,7 @@
 #Requires -Version 7.2
 [CmdletBinding()]
 param(
-    [string]$ProbeManifest='C:\GitHub-Runners\M365-LOA-Secure-Build\isolation-probes.json',
+    [string]$ProbeManifest='C:\ProgramData\M365-LOA-Secure-Runner\isolation-probes.json',
     [string]$ResultPath
 )
 $ErrorActionPreference='Stop'
@@ -38,13 +38,18 @@ try {
         catch [System.Management.Automation.ItemNotFoundException] { continue }
         throw "Runner can access private workspace: $privateRoot"
     }
+    if(-not $PSBoundParameters.ContainsKey('ProbeManifest') -and -not(Test-Path -LiteralPath $ProbeManifest)){
+        Write-Warning 'Using the legacy runner probe list. Run scripts/Update-RunnerIsolation.ps1 as Administrator to migrate it.'
+        $ProbeManifest='C:\GitHub-Runners\M365-LOA-Secure-Build\isolation-probes.json'
+    }
+    $manifestHash=(Get-FileHash -LiteralPath $ProbeManifest -Algorithm SHA256).Hash
     $probes=@(Get-Content -LiteralPath $ProbeManifest -Raw | ConvertFrom-Json)
     if($probes.Count -eq 0){throw 'Missing sensitive-file isolation probes.'}
     $verifiedCount=Assert-RunnerFileIsolation -Paths $probes
     if($env:GH_TOKEN -or $env:GITHUB_TOKEN -or $env:CLOUDFLARE_API_TOKEN){
         throw 'Unexpected external credential in runner environment.'
     }
-    if($ResultPath){@{verified=$true;sid='S-1-5-20';probeCount=$verifiedCount} | ConvertTo-Json | Set-Content -LiteralPath $ResultPath -Encoding utf8}
+    if($ResultPath){@{verified=$true;sid='S-1-5-20';probeCount=$verifiedCount;manifestSha256=$manifestHash} | ConvertTo-Json | Set-Content -LiteralPath $ResultPath -Encoding utf8}
     Write-Output "Restricted identity and isolation verified for $verifiedCount sensitive files (read and write denied)."
 } catch {
     if($ResultPath){@{verified=$false;error=$_.Exception.Message} | ConvertTo-Json | Set-Content -LiteralPath $ResultPath -Encoding utf8}

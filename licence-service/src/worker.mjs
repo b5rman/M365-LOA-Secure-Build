@@ -1,6 +1,6 @@
 // LOA licence service. No administrative endpoints or customer audit data.
 const headers={'content-type':'application/json','cache-control':'no-store','x-content-type-options':'nosniff'};
-const json=(value,status=200)=>new Response(JSON.stringify(value),{status,headers});
+const json=(value,status=200,extra={})=>new Response(JSON.stringify(value),{status,headers:{...headers,...extra}});
 const b64=bytes=>btoa(String.fromCharCode(...new Uint8Array(bytes))).replaceAll('+','-').replaceAll('/','_').replace(/=+$/,'');
 async function bodyText(request) {
   if(Number(request.headers.get('content-length'))>2048)throw new RangeError();
@@ -22,6 +22,13 @@ export default {
     catch(error){return json({error:error instanceof RangeError?'body_too_large':'invalid_request'},error instanceof RangeError?413:400);}
     if(!input || Object.keys(input).length!==2 || typeof input.key!=='string' || typeof input.nonce!=='string' || !/^loa_[a-f0-9]{64}$/.test(input.key) || !/^[a-f0-9]{64}$/.test(input.nonce))return json({error:'invalid_request'},400);
     try {
+      // Cloudflare supplies this header at ingress. Do not use caller-controlled
+      // X-Forwarded-For or licence keys (an attacker can rotate those freely).
+      const ip=request.headers.get('cf-connecting-ip');
+      if(!ip)throw new Error('Missing source identity');
+      const limited=await env.VALIDATION_LIMITER.limit({key:'validate:'+ip});
+      if(limited?.success===false)return json({error:'too_many_requests'},429,{'retry-after':'60'});
+      if(limited?.success!==true)throw new Error('Limiter unavailable');
       const keyHash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(input.key))),v=>v.toString(16).padStart(2,'0')).join('');
       // Default D1 binding reads primary, with no Sessions/read-replication or cache.
       const row=await env.DB.prepare('SELECT status, expires_at FROM licences WHERE key_hash = ?').bind(keyHash).first();

@@ -93,6 +93,17 @@ A retry creates a fresh run folder. Earlier successful releases remain available
 | `-Version` | Optional numeric release version; otherwise read from the selected commit's changelog. |
 | `-ReleaseRoot` | Optional private output root; defaults to this workspace's `releases` folder. |
 
+### Use an alternate release folder
+
+Pass the same root to both commands:
+
+```powershell
+.\New-SecureRelease.ps1 -SourceRef '<tested-main-repo-commit>' -ReleaseRoot 'E:\LOA-Releases'
+.\licence-service\New-CompanyPackage.ps1 -Company 'Example company' -ReleaseRoot 'E:\LOA-Releases'
+```
+
+Packaging selects the latest verified release beneath that root's `published` directory. Add `-ReleaseZip '<full ZIP path>'` to select a particular release in that directory. Checksums, completion receipts and archive contents are still checked; external ZIPs and linked paths are rejected.
+
 ### Keep the workspace understandable
 
 Use `New-SecureRelease.ps1` for new releases. It places generated files inside a unique run folder instead of filling the workspace root with new test folders.
@@ -152,7 +163,7 @@ For code changes, use the same local command that GitHub runs. Running the comma
 .\Invoke-Checks.ps1
 ```
 
-The command tests a temporary source-only copy and leaves the operational files alone. It checks source syntax, the publication guard, release/service/packaging behavior, native licence validation using temporary test keys, and generic manual generation. It stops at the first failure. The final status and individual logs are in `checks\runs\<timestamp>\summary.json` and the adjacent `.log` files. Fix any failed stage and rerun the command.
+The command tests a temporary source-only copy and leaves the operational files alone. Its ten stages check source syntax, the publication guard, release/service/packaging behavior, compilation of the real launcher with synthetic resources, native licence validation using temporary test keys, and generic manual generation. It stops at the first failure. The final status and individual logs are in `checks\runs\<timestamp>\summary.json` and the adjacent `.log` files. Fix any failed stage and rerun the command.
 
 GitHub runs this same command on your dedicated self-hosted Windows runner for your own pull requests originating from this repository. Forks and other actors are skipped. The PC must be awake and online; jobs queue while it is offline. The Windows service can run without you being signed in. A local run is optional before pushing; it helps catch errors earlier. There is no extra automatic run after merging. Do not merge until **Secure checks** passes and you have reviewed any Cubic findings. The current GitHub plan does not enforce required checks for this private repository; GitHub Pro would be needed to enforce that rule. No subscription change is part of this setup.
 
@@ -168,6 +179,19 @@ This is a one-time provisioning command and records a marker outside the job-wri
 
 The workflow uses your PC's compute, uploads no artifacts or caches, and has no GitHub-hosted fallback. GitHub currently lists self-hosted execution as free. [GitHub Actions billing](https://docs.github.com/en/billing/concepts/product-billing/github-actions).
 
+
+
+### Refresh runner isolation after workspace changes
+
+After creating or removing releases, company packages, keys or sensitive audit files, open **PowerShell 7 as Administrator** and run:
+
+```powershell
+& 'D:\M365-LOA-Secure-Build\scripts\Update-RunnerIsolation.ps1'
+```
+
+Run it while the dedicated runner is idle. It discovers the current sensitive files, rejects file links and directory links outside the protected root, and uses a temporary Network Service task to verify that each file cannot be opened for reading or writing. It does not read file contents or loosen workspace permissions. Only a successful verification replaces `C:\ProgramData\M365-LOA-Secure-Runner\isolation-probes.json`; a failed refresh preserves the previous list. That directory permits the runner to read the list but not change it. The task and temporary files are removed afterwards.
+
+If a refresh fails, inspect the reported permissions or linked path before retrying. Do not rerun the installation command, edit the probe list by hand, or relax the deny rules. Existing installations temporarily use the old list until the first successful refresh; the GitHub job prints a migration warning in that case. New installations use the protected list immediately.
 
 Release-affecting changes also need the full release command and its native/source/report checks before distributing a new EXE. This local check command does not deploy Cloudflare or run customer audits.
 
