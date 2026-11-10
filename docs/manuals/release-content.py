@@ -181,6 +181,21 @@ The workflow uses your PC's compute, uploads no artifacts or caches, and has no 
 
 
 
+
+### Refresh remotely without a Windows administrator prompt
+
+With the existing Secure runner online and idle, use an ordinary PowerShell 7 window under your maintainer account:
+
+```powershell
+& 'D:\M365-LOA-Secure-Build\scripts\Update-RunnerIsolation.ps1' -UseExistingRunner
+```
+
+Keep the runner service running for this option. GitHub CLI must be signed in as the repository owner. Commit and push the reviewed source first; the command checks that the local branch matches GitHub. It creates a protected local candidate list, then asks the existing Network Service runner to verify read/write denial. Only a random request ID goes to GitHub; file paths and contents remain local. A successful result must match the candidate hash, file count and service identity before the list replaces the previous manifest.
+
+An incomplete or failed refresh leaves the old list intact and blocks normal checks with an incomplete-refresh message. Inspect the manual verification job in GitHub Actions and retry this same command after correcting the reported problem. The next attempt uses a new request ID. Do not remove the pending marker or edit the file list by hand. If the runner is offline or busy, the command stops before starting a refresh; retry when it is available. This option does not create a scheduled task, reinstall the service or change private-file permissions.
+
+The administrator method below remains available for first installation or maintenance when the existing runner cannot be used. A pending existing-runner refresh must be completed through the same option before switching methods.
+
 ### Refresh runner isolation after workspace changes
 
 After creating or removing releases, company packages, keys or sensitive audit files, open **PowerShell 7 as Administrator** and run:

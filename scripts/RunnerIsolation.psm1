@@ -48,10 +48,10 @@ function Publish-RunnerProbeManifest {
     if($paths.Count -eq 0 -or $verified.verified -ne $true -or $verified.sid -ne 'S-1-5-20' -or $verified.probeCount -ne $paths.Count -or $verified.manifestSha256 -ne $hash){throw 'Runner isolation verification failed; the previous manifest is unchanged.'}
     [IO.File]::Move($Candidate,$Destination,$true)
 }
-function Invoke-RunnerProbeRefresh {
+function Initialize-RunnerProbeState {
+    param([string]$StateRoot='C:\ProgramData\M365-LOA-Secure-Runner')
     $identity=[Security.Principal.WindowsIdentity]::GetCurrent()
-    if(-not([Security.Principal.WindowsPrincipal]::new($identity)).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)){throw 'Open PowerShell 7 as Administrator to refresh runner isolation.'}
-    $stateRoot='C:\ProgramData\M365-LOA-Secure-Runner'
+    if($identity.User.Value -eq 'S-1-5-20'){throw 'Run preparation from the maintainer account, not Network Service.'}
     Assert-RunnerPathUnlinked $stateRoot
     $trusted=@($identity.User.Value,'S-1-5-18','S-1-5-32-544')
     if(Test-Path -LiteralPath $stateRoot){
@@ -63,16 +63,45 @@ function Invoke-RunnerProbeRefresh {
     $serviceSid=[Security.Principal.SecurityIdentifier]::new('S-1-5-20')
     $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($serviceSid,'ReadAndExecute','ContainerInherit,ObjectInherit','None','Allow'))
     Set-Acl -LiteralPath $stateRoot -AclObject $acl
-    $paths=@(Get-RunnerProbePaths)
-    if($paths.Count -eq 0){throw 'No sensitive paths discovered; the previous manifest is unchanged.'}
-    $stage=Join-Path $stateRoot ('stage-'+[guid]::NewGuid().ToString('N'))
-    New-Item -ItemType Directory -Path $stage -ErrorAction Stop | Out-Null
-    $taskName='LOA-Isolation-'+[guid]::NewGuid().ToString('N')
+    return $stateRoot
+}
+function Assert-RunnerRefreshReady {
+    param([string]$StateRoot='C:\ProgramData\M365-LOA-Secure-Runner')
+    if(Test-Path -LiteralPath (Join-Path $StateRoot 'refresh.pending')){throw 'Runner isolation refresh is incomplete. Complete a successful refresh before running normal checks.'}
+}
+function Get-RunnerProbeRequest {
+    param([Parameter(Mandatory)][ValidatePattern('^[a-f0-9]{32}$')][string]$RequestId,[string]$StateRoot='C:\ProgramData\M365-LOA-Secure-Runner')
+    Assert-RunnerPathUnlinked $StateRoot
+    $marker=Join-Path $StateRoot 'refresh.pending'
+    Assert-RunnerPathUnlinked $marker
+    if(-not(Test-Path -LiteralPath $marker) -or (Get-Content -LiteralPath $marker -Raw).Trim() -ne $RequestId){throw 'This is not the current runner verification request.'}
+    $stage=Join-Path $StateRoot ('stage-'+$RequestId)
+    $candidate=Join-Path $stage 'candidate.json';$result=Join-Path $stage 'result.json';$headFile=Join-Path $stage 'expected-head.txt'
+    foreach($path in @($candidate,$result,$headFile)){Assert-RunnerPathUnlinked $path;if(-not(Test-Path -LiteralPath $path -PathType Leaf)){throw 'Runner request is incomplete.'}}
+    $expectedHead=(Get-Content -LiteralPath $headFile -Raw).Trim()
+    if($expectedHead -notmatch '^[a-f0-9]{40}$'){throw 'Invalid requested source revision.'}
+    [pscustomobject]@{Candidate=$candidate;Result=$result;ExpectedHead=$expectedHead}
+}
+function Invoke-RunnerProbeRefresh {
+    $identity=[Security.Principal.WindowsIdentity]::GetCurrent()
+    if(-not([Security.Principal.WindowsPrincipal]::new($identity)).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)){throw 'Open PowerShell 7 as Administrator to refresh runner isolation.'}
+    $stateRoot=Initialize-RunnerProbeState
+    $serviceSid=[Security.Principal.SecurityIdentifier]::new('S-1-5-20')
+    Assert-RunnerRefreshReady -StateRoot $stateRoot
+    $lockPath=Join-Path $stateRoot 'refresh.lock';Assert-RunnerPathUnlinked $lockPath
+    $lock=[IO.File]::Open($lockPath,'OpenOrCreate','ReadWrite','None')
+    $stage=$null;$taskName=$null
     try {
+        $paths=@(Get-RunnerProbePaths)
+        if($paths.Count -eq 0){throw 'No sensitive paths discovered; the previous manifest is unchanged.'}
+        $stage=Join-Path $stateRoot ('stage-'+[guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory -Path $stage -ErrorAction Stop | Out-Null
+        $taskName='LOA-Isolation-'+[guid]::NewGuid().ToString('N')
         $candidate=Join-Path $stage 'candidate.json';$result=Join-Path $stage 'result.json';$verifier=Join-Path $stage 'verify.ps1'
         ConvertTo-Json -InputObject $paths | Set-Content -LiteralPath $candidate -Encoding utf8
         Set-Content -LiteralPath $result -Value '{}' -Encoding utf8
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Test-RunnerIsolation.ps1') -Destination $verifier
+        Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'RunnerIsolation.psm1') -Destination (Join-Path $stage 'RunnerIsolation.psm1')
         $resultAcl=Get-Acl -LiteralPath $result
         $resultAcl.SetAccessRule([Security.AccessControl.FileSystemAccessRule]::new($serviceSid,'Modify','Allow'))
         Set-Acl -LiteralPath $result -AclObject $resultAcl
@@ -91,11 +120,74 @@ function Invoke-RunnerProbeRefresh {
         Publish-RunnerProbeManifest -Candidate $candidate -Result $result -Destination $destination
         [pscustomobject]@{probeCount=$paths.Count;manifest=$destination;verified=$true}
     }finally{
-        Stop-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
-        Unregister-ScheduledTask -TaskName $taskName -Confirm:$false -ErrorAction SilentlyContinue
-        if([IO.Path]::GetFullPath($stage).StartsWith($stateRoot+'\',[StringComparison]::OrdinalIgnoreCase)){
+        if($taskName){
+            Stop-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
+            Unregister-ScheduledTask -TaskName $taskName -Confirm:$false -ErrorAction SilentlyContinue
+        }
+        if($stage -and [IO.Path]::GetFullPath($stage).StartsWith($stateRoot+'\',[StringComparison]::OrdinalIgnoreCase)){
             Remove-Item -LiteralPath $stage -Recurse -Force
         }
+        $lock.Dispose()
     }
 }
-Export-ModuleMember -Function Get-RunnerProbePaths,Publish-RunnerProbeManifest,Invoke-RunnerProbeRefresh
+
+
+function Invoke-ExistingRunnerProbeRefresh {
+    # Use only the existing owner-controlled repository and restricted runner.
+    $repository='b5rman/M365-LOA-Secure-Build'
+    $source=Split-Path -Parent $PSScriptRoot
+    $branch=& git -C $source symbolic-ref --short HEAD
+    if($LASTEXITCODE -ne 0 -or -not $branch){throw 'Use a named, pushed branch for runner verification.'}
+    $head=& git -C $source rev-parse HEAD
+    if($LASTEXITCODE -ne 0){throw 'Cannot identify source revision.'}
+    $changes=& git -C $source status --porcelain --untracked-files=no
+    if($LASTEXITCODE -ne 0 -or $changes){throw 'Commit and push source changes before runner verification.'}
+    $remote=& gh api "repos/$repository/commits/$branch" --jq .sha
+    if($LASTEXITCODE -ne 0 -or $remote -ne $head){throw 'Push this exact source revision before runner verification.'}
+    $actor=& gh api user --jq .login
+    if($LASTEXITCODE -ne 0 -or $actor -ne 'b5rman'){throw 'Use the repository owner GitHub CLI session.'}
+    $runnerJson=& gh api "repos/$repository/actions/runners"
+    if($LASTEXITCODE -ne 0){throw 'Cannot inspect the existing runner.'}
+    $runner=@(($runnerJson|ConvertFrom-Json).runners|Where-Object {$_.name -eq 'DESKTOP-LOA-Secure'})
+    if($runner.Count -ne 1 -or $runner[0].status -ne 'online' -or $runner[0].busy){throw 'The Secure runner must be online and idle. Retry when its current job has finished.'}
+    $stateRoot=Initialize-RunnerProbeState
+    $lockPath=Join-Path $stateRoot 'refresh.lock';Assert-RunnerPathUnlinked $lockPath
+    $lock=[IO.File]::Open($lockPath,'OpenOrCreate','ReadWrite','None')
+    $stage=$null
+    try {
+        $requestId=[guid]::NewGuid().ToString('N')
+        $marker=Join-Path $stateRoot 'refresh.pending';Assert-RunnerPathUnlinked $marker
+        Set-Content -LiteralPath $marker -Value $requestId -Encoding utf8
+        $paths=@(Get-RunnerProbePaths)
+        if($paths.Count -eq 0){throw 'No sensitive files discovered; refresh remains incomplete.'}
+        $stage=Join-Path $stateRoot ('stage-'+$requestId)
+        New-Item -ItemType Directory -Path $stage -ErrorAction Stop|Out-Null
+        $candidate=Join-Path $stage 'candidate.json';$result=Join-Path $stage 'result.json'
+        ConvertTo-Json -InputObject $paths|Set-Content -LiteralPath $candidate -Encoding utf8
+        Set-Content -LiteralPath $result -Value '{}' -Encoding utf8
+        Set-Content -LiteralPath (Join-Path $stage 'expected-head.txt') -Value $head -Encoding utf8
+        $acl=Get-Acl -LiteralPath $result
+        $acl.SetAccessRule([Security.AccessControl.FileSystemAccessRule]::new([Security.Principal.SecurityIdentifier]::new('S-1-5-20'),'Modify','Allow'))
+        Set-Acl -LiteralPath $result -AclObject $acl
+        & gh workflow run checks.yml --repo $repository --ref $branch -f "isolation_request=$requestId"
+        if($LASTEXITCODE -ne 0){throw 'Cannot dispatch verification. Refresh remains incomplete.'}
+        Write-Host "Existing runner verification requested for $($paths.Count) sensitive paths; no file list was sent to GitHub."
+        $deadline=(Get-Date).AddMinutes(5)
+        $verified=$null
+        do {
+            Start-Sleep -Seconds 2
+            try {$verified=Get-Content -LiteralPath $result -Raw|ConvertFrom-Json} catch {$verified=$null}
+        }while(($null -eq $verified -or $null -eq $verified.verified) -and (Get-Date) -lt $deadline)
+        if($null -eq $verified -or $verified.verified -ne $true){throw 'Runner verification failed or timed out. The old manifest is preserved and normal checks remain blocked. Inspect the verification job, then retry the refresh.'}
+        $destination=Join-Path $stateRoot 'isolation-probes.json'
+        Publish-RunnerProbeManifest -Candidate $candidate -Result $result -Destination $destination
+        Remove-Item -LiteralPath $marker -ErrorAction Stop
+        [pscustomobject]@{probeCount=$paths.Count;manifest=$destination;verified=$true;requestId=$requestId}
+    }finally{
+        if($stage -and [IO.Path]::GetFullPath($stage).StartsWith($stateRoot+'\',[StringComparison]::OrdinalIgnoreCase)){
+            Remove-Item -LiteralPath $stage -Recurse -Force
+        }
+        $lock.Dispose()
+    }
+}
+Export-ModuleMember -Function Get-RunnerProbePaths,Publish-RunnerProbeManifest,Invoke-RunnerProbeRefresh,Initialize-RunnerProbeState,Assert-RunnerRefreshReady,Get-RunnerProbeRequest,Invoke-ExistingRunnerProbeRefresh

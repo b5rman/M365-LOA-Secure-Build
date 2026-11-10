@@ -55,4 +55,40 @@ try {
 ''',encoding='utf-8')
             result=subprocess.run(['pwsh','-NoProfile','-File',str(harness),str(MODULE),scratch],capture_output=True,text=True)
             self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+    def test_existing_runner_state_and_request_guards(self):
+        with tempfile.TemporaryDirectory(prefix='loa-refresh-state-') as scratch:
+            root=Path(scratch).resolve();harness=root/'test.ps1'
+            harness.write_text(r"""param($module,$root)
+$ErrorActionPreference='Stop'
+Import-Module $module -Force
+$state=Join-Path $root 'state'
+if([Security.Principal.WindowsIdentity]::GetCurrent().User.Value -eq 'S-1-5-20'){
+    try {Initialize-RunnerProbeState -StateRoot $state;throw 'runner prepared own state'}
+    catch {if($_.Exception.Message -notlike '*maintainer account*'){throw}}
+    New-Item -ItemType Directory $state|Out-Null
+}else{
+Initialize-RunnerProbeState -StateRoot $state | Out-Null
+$rules=(Get-Acl -LiteralPath $state).GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier])
+$network=@($rules|Where-Object {$_.IdentityReference.Value -eq 'S-1-5-20'})
+if($network.Count -ne 1 -or ($network[0].FileSystemRights -band [Security.AccessControl.FileSystemRights]::Write)){throw 'Runner can write protected state'}
+}
+Assert-RunnerRefreshReady -StateRoot $state
+$id=[guid]::NewGuid().ToString('N')
+Set-Content -LiteralPath (Join-Path $state 'refresh.pending') -Value $id
+try {Assert-RunnerRefreshReady -StateRoot $state;throw 'accepted pending refresh'}
+catch {if($_.Exception.Message -notlike '*incomplete*'){throw}}
+$stage=Join-Path $state ('stage-'+$id);New-Item -ItemType Directory $stage|Out-Null
+Set-Content -LiteralPath (Join-Path $stage 'candidate.json') -Value '["synthetic"]'
+Set-Content -LiteralPath (Join-Path $stage 'result.json') -Value '{}'
+Set-Content -LiteralPath (Join-Path $stage 'expected-head.txt') -Value ('a'*40)
+$request=Get-RunnerProbeRequest -StateRoot $state -RequestId $id
+if($request.Candidate -ne (Join-Path $stage 'candidate.json')){throw 'Wrong candidate'}
+try {Get-RunnerProbeRequest -StateRoot $state -RequestId ([guid]::NewGuid().ToString('N'));throw 'accepted stale request'}
+catch {if($_.Exception.Message -notlike '*current*'){throw}}
+try {Get-RunnerProbeRequest -StateRoot $state -RequestId '../outside';throw 'accepted traversal'}
+catch {if($_.Exception.Message -eq 'accepted traversal'){throw}}
+""",encoding='utf-8')
+            result=subprocess.run(['pwsh','-NoProfile','-File',str(harness),str(MODULE),str(root)],capture_output=True,text=True)
+            self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+
 if __name__=='__main__':unittest.main()

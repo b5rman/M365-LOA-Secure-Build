@@ -2,7 +2,8 @@
 [CmdletBinding()]
 param(
     [string]$ProbeManifest='C:\ProgramData\M365-LOA-Secure-Runner\isolation-probes.json',
-    [string]$ResultPath
+    [string]$ResultPath,
+    [ValidatePattern('^[a-f0-9]{32}$')][string]$RequestId
 )
 $ErrorActionPreference='Stop'
 function Assert-RunnerFileIsolation {
@@ -25,6 +26,13 @@ function Assert-RunnerFileIsolation {
 
 if($MyInvocation.InvocationName -eq '.'){return}
 try {
+    Import-Module (Join-Path $PSScriptRoot 'RunnerIsolation.psm1') -Force
+    if($RequestId){
+        if($PSBoundParameters.ContainsKey('ProbeManifest') -or $ResultPath){throw 'RequestId cannot be combined with explicit paths.'}
+        $request=Get-RunnerProbeRequest -RequestId $RequestId
+        $ProbeManifest=$request.Candidate;$ResultPath=$request.Result
+        if($env:GITHUB_SHA -ne $request.ExpectedHead){throw 'Verification workflow revision differs from the requested source revision.'}
+    }elseif(-not $PSBoundParameters.ContainsKey('ProbeManifest')){Assert-RunnerRefreshReady}
     if([Security.Principal.WindowsIdentity]::GetCurrent().User.Value -ne 'S-1-5-20'){
         throw 'This check must run as Network Service.'
     }
@@ -38,9 +46,15 @@ try {
         catch [System.Management.Automation.ItemNotFoundException] { continue }
         throw "Runner can access private workspace: $privateRoot"
     }
-    if(-not $PSBoundParameters.ContainsKey('ProbeManifest') -and -not(Test-Path -LiteralPath $ProbeManifest)){
-        Write-Warning 'Using the legacy runner probe list. Run scripts/Update-RunnerIsolation.ps1 as Administrator to migrate it.'
+    if(-not $RequestId -and -not $PSBoundParameters.ContainsKey('ProbeManifest') -and -not(Test-Path -LiteralPath $ProbeManifest)){
+        Write-Warning 'Using the legacy runner probe list. Run scripts/Update-RunnerIsolation.ps1 with -UseExistingRunner to migrate it without an administrator prompt.'
         $ProbeManifest='C:\GitHub-Runners\M365-LOA-Secure-Build\isolation-probes.json'
+    }
+    if($RequestId -or $ProbeManifest -eq 'C:\ProgramData\M365-LOA-Secure-Runner\isolation-probes.json'){
+        $writable=$false
+        try {$handle=[IO.File]::Open($ProbeManifest,'Open','Write','ReadWrite');$handle.Dispose();$writable=$true}
+        catch [System.UnauthorizedAccessException] {}
+        if($writable){throw 'Runner can modify the protected probe manifest.'}
     }
     $manifestHash=(Get-FileHash -LiteralPath $ProbeManifest -Algorithm SHA256).Hash
     $probes=@(Get-Content -LiteralPath $ProbeManifest -Raw | ConvertFrom-Json)

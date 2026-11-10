@@ -72,6 +72,21 @@ The service starts with Windows. Your PC must be awake and online; you do not ne
 Run this only when the runner is idle. This is a one-time provisioning command: it records a marker outside the job-writable runner folder and refuses attempts after granting service access. A failed pre-grant attempt can resume only while the marker confirms no service access was granted, no service exists, and the runner ACL still grants access only to the maintainer, Administrators and SYSTEM. It also checks Windows service registration before executing any runner tools, so a fresh checkout cannot bypass that protection. For recovery, provision fresh verified runner binaries and dependencies; never run a previously job-writable interpreter or config.cmd as Administrator. Inspect installation errors before proceeding; do not bypass the marker. The script requires the official runner package to be already installed at the path above, verifies repository identity, prepares its own Python environment, restricts its access, and registers a Network Service runner. It removes the old sign-in shortcut. It does not modify the other runners on this PC. Registration tokens are requested at runtime and are never stored in the repository.
 
 
+
+### Refresh remotely without a Windows administrator prompt
+
+With the existing Secure runner online and idle, use an ordinary PowerShell 7 window under your maintainer account:
+
+```powershell
+& 'D:\M365-LOA-Secure-Build\scripts\Update-RunnerIsolation.ps1' -UseExistingRunner
+```
+
+Keep the runner service running for this option. GitHub CLI must be signed in as the repository owner. Commit and push the reviewed source first; the command checks that the local branch matches GitHub. It creates a protected local candidate list, then asks the existing Network Service runner to verify read/write denial. Only a random request ID goes to GitHub; file paths and contents remain local. A successful result must match the candidate hash, file count and service identity before the list replaces the previous manifest.
+
+An incomplete or failed refresh leaves the old list intact and blocks normal checks with an incomplete-refresh message. Inspect the manual verification job in GitHub Actions and retry this same command after correcting the reported problem. The next attempt uses a new request ID. Do not remove the pending marker or edit the file list by hand. If the runner is offline or busy, the command stops before starting a refresh; retry when it is available. This option does not create a scheduled task, reinstall the service or change private-file permissions.
+
+The administrator method below remains available for first installation or maintenance when the existing runner cannot be used. A pending existing-runner refresh must be completed through the same option before switching methods.
+
 ### Refresh runner isolation after workspace changes
 
 After creating or removing releases, company packages, keys or sensitive audit files, open **PowerShell 7 as Administrator** and run:
