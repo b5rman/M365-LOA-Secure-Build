@@ -22,11 +22,11 @@ function Get-RunnerProbePaths {
             foreach($item in Get-ChildItem -LiteralPath $pending.Pop() -Force){
                 if($item.Attributes -band [IO.FileAttributes]::ReparsePoint){
                     # Worktrees may share dependencies through directory junctions.
-                    # Only accept aliases whose unlinked target is already scanned
-                    # beneath this same protected root; never follow external links.
+                    # Only accept node_modules aliases to the same protected root.
+                    # Other aliases can change sensitivity (e.g. output -> data).
                     $target=$item.ResolveLinkTarget($true)
                     $boundary=[IO.Path]::GetFullPath($root).TrimEnd('\')+'\'
-                    if(-not $item.PSIsContainer -or -not $target -or -not $target.FullName.StartsWith($boundary,[StringComparison]::OrdinalIgnoreCase)){throw 'Linked workspace entries outside the protected root require review before refreshing runner isolation.'}
+                    if(-not $item.PSIsContainer -or $item.Name -ne 'node_modules' -or -not $target -or $target.Name -ne 'node_modules' -or -not $target.FullName.StartsWith($boundary,[StringComparison]::OrdinalIgnoreCase)){throw 'Linked workspace entries require review; only same-root node_modules directory aliases are supported.'}
                     Assert-RunnerPathUnlinked $target.FullName
                     continue
                 }

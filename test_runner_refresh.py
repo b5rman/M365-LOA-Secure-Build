@@ -30,11 +30,17 @@ foreach($bad in @(@{verified=$false;sid='S-1-5-20';probeCount=1;manifestSha256=$
 @{verified=$true;sid='S-1-5-20';probeCount=1;manifestSha256=$hash}|ConvertTo-Json|Set-Content -LiteralPath $result
 Publish-RunnerProbeManifest -Candidate $candidate -Result $result -Destination $target
 if(@(Get-Content -LiteralPath $target -Raw|ConvertFrom-Json)[0] -ne $key){throw 'Publication failed'}
-$inside=Join-Path $workspace 'inside';New-Item -ItemType Directory $inside|Out-Null
+$inside=Join-Path $workspace 'node_modules';New-Item -ItemType Directory $inside|Out-Null
 Set-Content -LiteralPath (Join-Path $inside 'inner.key') -Value 'synthetic'
-$alias=Join-Path $workspace 'alias';New-Item -ItemType Junction -Path $alias -Target $inside|Out-Null
+$nested=Join-Path $workspace 'worktree';New-Item -ItemType Directory $nested|Out-Null
+$alias=Join-Path $nested 'node_modules';New-Item -ItemType Junction -Path $alias -Target $inside|Out-Null
 try {if(@(Get-RunnerProbePaths -PrivateRoots @($workspace)).Count -ne 2){throw 'Internal target should be scanned once'}}
 finally {[IO.Directory]::Delete($alias)}
+$sensitiveAlias=Join-Path $workspace 'output';New-Item -ItemType Junction -Path $sensitiveAlias -Target $inside|Out-Null
+try {
+    try {Get-RunnerProbePaths -PrivateRoots @($workspace)|Out-Null;throw 'accepted sensitive alias'}
+    catch {if($_.Exception.Message -notlike '*Linked*'){throw}}
+} finally {[IO.Directory]::Delete($sensitiveAlias)}
 $outside=Join-Path $root 'outside';New-Item -ItemType Directory $outside|Out-Null
 $link=Join-Path $workspace 'link';New-Item -ItemType Junction -Path $link -Target $outside|Out-Null
 try {

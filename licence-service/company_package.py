@@ -69,9 +69,9 @@ def prepare(source,out,company,licence_id,key,expires_at):
 def main():
     parser=argparse.ArgumentParser();parser.add_argument('action',choices=['inspect','prepare']);parser.add_argument('--release-zip');parser.add_argument('--release-root');parser.add_argument('--request-file');args=parser.parse_args()
     root=Path(__file__).resolve().parent
-    release_root=Path(args.release_root).absolute() if args.release_root else root.parent/'releases'
-    no_links(release_root);published=release_root/'published';no_links(published)
     if args.action=='inspect':
+        release_root=Path(args.release_root).absolute() if args.release_root else root.parent/'releases'
+        no_links(release_root);published=release_root/'published';no_links(published)
         if args.release_zip:source=Path(args.release_zip).absolute()
         else:
             candidates=list(published.glob('*/M365-LOA-Secure.zip'))

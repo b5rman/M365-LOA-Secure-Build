@@ -51,6 +51,19 @@ class CompanyPackageTests(unittest.TestCase):
                 self.assertNotEqual(result.returncode,0)
                 self.assertIn('Linked paths',result.stderr)
         finally:alias.rmdir()
+    @unittest.skipUnless(sys.platform=='win32','Windows junction validation')
+    def test_prepare_ignores_unused_default_release_root(self):
+        release_root,source=self.custom_base()
+        copied=self.root/'tool'/'licence-service';copied.mkdir(parents=True)
+        script=copied/'company_package.py';shutil.copyfile(Path(__file__).parent/'company_package.py',script)
+        alias=copied.parent/'releases'
+        subprocess.run(['cmd','/c','mklink','/J',str(alias),str(release_root)],check=True,capture_output=True)
+        try:
+            key=self.root/'synthetic.key';key.write_text('loa_'+'a'*64)
+            request=self.root/'request.json';request.write_text(json.dumps({'sourceZip':str(source),'output':str(self.root/'package'),'company':'Fixture','licenceId':'12345678-1234-4123-8123-123456789abc','keyFile':str(key),'expiresAt':None}))
+            result=subprocess.run([sys.executable,str(script),'prepare','--request-file',str(request)],capture_output=True,text=True)
+            self.assertEqual(result.returncode,0,result.stderr)
+        finally:alias.rmdir()
     def test_powershell_wrapper_forwards_release_root(self):
         harness=self.root/'wrapper.ps1'
         harness.write_text(r'''param($wrapper)

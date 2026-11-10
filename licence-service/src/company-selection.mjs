@@ -1,3 +1,4 @@
+import {resolve} from 'node:path';
 import {assertId} from './admin-core.mjs';
 export function chooseLicence(company,rows,id,expiry){
  if(id)assertId(id);
@@ -22,5 +23,5 @@ export function parsePackageOptions(args){
   return options;
 }
 export function inspectionArgs(options){
-  return ['inspect',...['--release-root','--release-zip'].flatMap(name=>options[name]?[name,options[name]]:[])];
+  return ['inspect',...['--release-root','--release-zip'].flatMap(name=>options[name]?[name,resolve(options[name])]:[])];
 }
