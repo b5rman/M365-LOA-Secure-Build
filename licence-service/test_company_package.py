@@ -1,5 +1,5 @@
 from pathlib import Path
-import hashlib,json,tempfile,unittest,zipfile
+import hashlib,json,tempfile,unittest,zipfile,subprocess,sys,shutil,os
 from company_package import read_base,prepare,BASE_FILES,PREFIX
 
 class CompanyPackageTests(unittest.TestCase):
@@ -17,6 +17,83 @@ class CompanyPackageTests(unittest.TestCase):
             for name,data in files.items():z.writestr(PREFIX+name,data)
         (self.root/'COMPLETE.json').write_text(json.dumps({'zip_sha256':hashlib.sha256(path.read_bytes()).hexdigest(),'files':8}))
         return path
+    def custom_base(self):
+        source=self.base();release_root=self.root/'custom releases'
+        target=release_root/'published'/'release-1';target.mkdir(parents=True)
+        shutil.move(str(source),target/'M365-LOA-Secure.zip')
+        shutil.move(str(self.root/'COMPLETE.json'),target/'COMPLETE.json')
+        return release_root,target/'M365-LOA-Secure.zip'
+    def inspect_cli(self,*args):
+        return subprocess.run([sys.executable,str(Path(__file__).parent/'company_package.py'),'inspect',*map(str,args)],capture_output=True,text=True)
+    def test_custom_root_accepts_explicit_zip_and_discovers_latest(self):
+        release_root,source=self.custom_base()
+        older=release_root/'published'/'older-release';shutil.copytree(source.parent,older)
+        os.utime(older,ns=(1_000_000_000,1_000_000_000));os.utime(source.parent,ns=(2_000_000_000,2_000_000_000))
+        for extra,expected in [([],source),(['--release-zip',older/source.name],older/source.name)]:
+            result=self.inspect_cli('--release-root',release_root,*extra)
+            self.assertEqual(result.returncode,0,result.stderr)
+            self.assertEqual(Path(json.loads(result.stdout)['sourceZip']),expected)
+        source.write_bytes(source.read_bytes()+b'tamper')
+        result=self.inspect_cli('--release-root',release_root)
+        self.assertNotEqual(result.returncode,0)  # Do not silently choose the older release.
+        self.assertIn('receipt',result.stderr)
+    def test_custom_root_rejects_outside_zip_and_tampered_receipt(self):
+        release_root,source=self.custom_base()
+        outside=self.base()
+        result=self.inspect_cli('--release-root',release_root,'--release-zip',outside)
+        self.assertNotEqual(result.returncode,0)
+        self.assertIn('published directory',result.stderr)
+        source.write_bytes(source.read_bytes()+b'tamper')
+        result=self.inspect_cli('--release-root',release_root,'--release-zip',source)
+        self.assertNotEqual(result.returncode,0)
+        self.assertIn('receipt',result.stderr)
+    @unittest.skipUnless(sys.platform=='win32','Windows junction validation')
+    def test_custom_root_and_explicit_zip_reject_junction_paths(self):
+        release_root,source=self.custom_base();alias=self.root/'alias'
+        subprocess.run(['cmd','/c','mklink','/J',str(alias),str(release_root)],check=True,capture_output=True)
+        try:
+            for args in [('--release-root',alias),('--release-root',release_root,'--release-zip',alias/'published/release-1/M365-LOA-Secure.zip')]:
+                result=self.inspect_cli(*args)
+                self.assertNotEqual(result.returncode,0)
+                self.assertIn('Linked paths',result.stderr)
+        finally:alias.rmdir()
+    @unittest.skipUnless(sys.platform=='win32','Windows junction validation')
+    def test_prepare_ignores_unused_default_release_root(self):
+        release_root,source=self.custom_base()
+        copied=self.root/'tool'/'licence-service';copied.mkdir(parents=True)
+        script=copied/'company_package.py';shutil.copyfile(Path(__file__).parent/'company_package.py',script)
+        alias=copied.parent/'releases'
+        subprocess.run(['cmd','/c','mklink','/J',str(alias),str(release_root)],check=True,capture_output=True)
+        try:
+            key=self.root/'synthetic.key';key.write_text('loa_'+'a'*64)
+            request=self.root/'request.json';request.write_text(json.dumps({'sourceZip':str(source),'output':str(self.root/'package'),'company':'Fixture','licenceId':'12345678-1234-4123-8123-123456789abc','keyFile':str(key),'expiresAt':None}))
+            result=subprocess.run([sys.executable,str(script),'prepare','--request-file',str(request)],capture_output=True,text=True)
+            self.assertEqual(result.returncode,0,result.stderr)
+        finally:alias.rmdir()
+    def test_powershell_wrapper_forwards_release_root(self):
+        harness=self.root/'wrapper.ps1'
+        harness.write_text(r'''param($wrapper)
+$ErrorActionPreference='Stop'
+function node { $args | ConvertTo-Json -Compress; $global:LASTEXITCODE=0 }
+& $wrapper -Company 'Fixture' -ReleaseRoot 'C:\fixture releases'
+''',encoding='utf-8')
+        result=subprocess.run(['pwsh','-NoProfile','-File',str(harness),str(Path(__file__).parent/'New-CompanyPackage.ps1')],capture_output=True,text=True)
+        self.assertEqual(result.returncode,0,result.stderr)
+        args=json.loads(result.stdout)
+        self.assertEqual(args[args.index('--release-root')+1],r'C:\fixture releases')
+    def test_powershell_wrapper_preserves_positional_expiry(self):
+        harness=self.root/'positional.ps1'
+        harness.write_text(r"""param($wrapper)
+$ErrorActionPreference='Stop'
+function node { $args | ConvertTo-Json -Compress; $global:LASTEXITCODE=0 }
+& $wrapper 'Fixture' 'fixture-id' 'C:\fixture.zip' '2099-01-01T00:00:00Z'
+""",encoding='utf-8')
+        result=subprocess.run(['pwsh','-NoProfile','-File',str(harness),str(Path(__file__).parent/'New-CompanyPackage.ps1')],capture_output=True,text=True)
+        self.assertEqual(result.returncode,0,result.stderr)
+        args=json.loads(result.stdout)
+        self.assertIn('--expires-at',args)
+        self.assertEqual(args[args.index('--expires-at')+1],'2099-01-01T00:00:00Z')
+        self.assertNotIn('--release-root',args)
     def test_package_has_only_company_files_and_correct_checksums(self):
         source=self.base();before=source.read_bytes();key='loa_'+'a'*64
         result=prepare(source,self.root/'package','Easi','12345678-1234-4123-8123-123456789abc',key,None)

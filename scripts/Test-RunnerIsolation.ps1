@@ -1,8 +1,9 @@
 #Requires -Version 7.2
 [CmdletBinding()]
 param(
-    [string]$ProbeManifest='C:\GitHub-Runners\M365-LOA-Secure-Build\isolation-probes.json',
-    [string]$ResultPath
+    [string]$ProbeManifest='C:\ProgramData\M365-LOA-Secure-Runner\isolation-probes.json',
+    [string]$ResultPath,
+    [ValidatePattern('^[a-f0-9]{32}$')][string]$RequestId
 )
 $ErrorActionPreference='Stop'
 function Assert-RunnerFileIsolation {
@@ -25,6 +26,13 @@ function Assert-RunnerFileIsolation {
 
 if($MyInvocation.InvocationName -eq '.'){return}
 try {
+    Import-Module (Join-Path $PSScriptRoot 'RunnerIsolation.psm1') -Force
+    if($RequestId){
+        if($PSBoundParameters.ContainsKey('ProbeManifest') -or $ResultPath){throw 'RequestId cannot be combined with explicit paths.'}
+        $request=Get-RunnerProbeRequest -RequestId $RequestId
+        $ProbeManifest=$request.Candidate;$ResultPath=$request.Result
+        if($env:GITHUB_SHA -ne $request.ExpectedHead){throw 'Verification workflow revision differs from the requested source revision.'}
+    }elseif(-not $PSBoundParameters.ContainsKey('ProbeManifest')){$ProbeManifest=Get-RunnerActiveManifest}
     if([Security.Principal.WindowsIdentity]::GetCurrent().User.Value -ne 'S-1-5-20'){
         throw 'This check must run as Network Service.'
     }
@@ -38,13 +46,20 @@ try {
         catch [System.Management.Automation.ItemNotFoundException] { continue }
         throw "Runner can access private workspace: $privateRoot"
     }
+    if($RequestId -or $ProbeManifest -eq 'C:\ProgramData\M365-LOA-Secure-Runner\isolation-probes.json'){
+        $writable=$false
+        try {$handle=[IO.File]::Open($ProbeManifest,'Open','Write','ReadWrite');$handle.Dispose();$writable=$true}
+        catch [System.UnauthorizedAccessException] {}
+        if($writable){throw 'Runner can modify the protected probe manifest.'}
+    }
+    $manifestHash=(Get-FileHash -LiteralPath $ProbeManifest -Algorithm SHA256).Hash
     $probes=@(Get-Content -LiteralPath $ProbeManifest -Raw | ConvertFrom-Json)
     if($probes.Count -eq 0){throw 'Missing sensitive-file isolation probes.'}
     $verifiedCount=Assert-RunnerFileIsolation -Paths $probes
     if($env:GH_TOKEN -or $env:GITHUB_TOKEN -or $env:CLOUDFLARE_API_TOKEN){
         throw 'Unexpected external credential in runner environment.'
     }
-    if($ResultPath){@{verified=$true;sid='S-1-5-20';probeCount=$verifiedCount} | ConvertTo-Json | Set-Content -LiteralPath $ResultPath -Encoding utf8}
+    if($ResultPath){@{verified=$true;sid='S-1-5-20';probeCount=$verifiedCount;manifestSha256=$manifestHash} | ConvertTo-Json | Set-Content -LiteralPath $ResultPath -Encoding utf8}
     Write-Output "Restricted identity and isolation verified for $verifiedCount sensitive files (read and write denied)."
 } catch {
     if($ResultPath){@{verified=$false;error=$_.Exception.Message} | ConvertTo-Json | Set-Content -LiteralPath $ResultPath -Encoding utf8}

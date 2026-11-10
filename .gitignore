@@ -123,3 +123,8 @@
 
 !/scripts/Install-RunnerService.ps1
 !/scripts/Test-RunnerIsolation.ps1
+!/scripts/check_launcher.py
+!/test_launcher_compile.py
+!/scripts/RunnerIsolation.psm1
+!/scripts/Update-RunnerIsolation.ps1
+!/test_runner_refresh.py

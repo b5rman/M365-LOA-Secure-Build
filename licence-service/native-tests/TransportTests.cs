@@ -27,6 +27,7 @@ internal static class TransportTests
         }
         var cases=new (string name,Func<HttpRequestMessage,HttpResponseMessage> handler,bool allowed)[]{
             ("HTTP signed active",Valid,true),
+            ("HTTP rate limited",_=>new(HttpStatusCode.TooManyRequests){Headers={RetryAfter=new System.Net.Http.Headers.RetryConditionHeaderValue(TimeSpan.FromSeconds(60))}},false),
             ("HTTP failure",_=>new(HttpStatusCode.ServiceUnavailable),false),
             ("HTTP redirect",_=>new(HttpStatusCode.Found){Headers={Location=new Uri("https://example.invalid/other")}},false),
             ("connection failure",_=>throw new HttpRequestException("fixture"),false),

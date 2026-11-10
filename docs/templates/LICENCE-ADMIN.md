@@ -22,9 +22,11 @@ To create a ready-to-send package containing the verified EXE and the company's 
 & 'D:\M365-LOA-Secure-Build\licence-service\New-CompanyPackage.ps1' -Company 'Example company'
 ```
 
-The command selects the latest completed release, verifies its ZIP and file checksums, and packages the company's key beside the EXE. It tests the EXE's online licence check without connecting to a tenant. It prints the finished ZIP path and licence ID. Send only that ZIP; the recipient extracts it and follows INSTRUCTIONS.html. No separate key attachment is needed.
+The command selects the ZIP in the most recently modified publication folder, verifies its completion receipt and ZIP/file checksums, and packages the company's key beside the EXE. If the newest candidate fails validation, packaging stops instead of choosing an older release. It tests the EXE's online licence check without connecting to a tenant. It prints the finished ZIP path and licence ID. Send only that ZIP; the recipient extracts it and follows INSTRUCTIONS.html. No separate key attachment is needed.
 
 The first package for a new company issues a key. Subsequent packages reuse the unique existing active key for the same company name, so one revocation covers those versions. If several matching keys exist, specify `-LicenceId '<licence UUID>'`. Revoked or expired keys stop packaging. Use Reactivate for a revoked key and SetExpiry to renew an expired key. The packaging command's `-ExpiresAt` option is supported only when issuing the first key; later expiry changes use Manage-LoaLicence.ps1.
+
+For a release built with a custom output root, pass the same `-ReleaseRoot 'E:\LOA-Releases'` to `New-CompanyPackage.ps1`. Only ZIPs under that root's `published` directory are accepted.
 
 Use `-ReleaseZip 'D:\...\M365-LOA-Secure.zip'` to select another verified release under the private releases/published directory. The command never edits that source ZIP. Company ZIPs are stored under `private\company-packages`; they contain a bearer key and should only be sent to the intended company. They contain no tenant connection files, certificates, reports or administrator credentials.
 
@@ -213,6 +215,35 @@ npx wrangler d1 execute loa-licences --remote --file schema-key-management.sql -
 ```
 
 This creates missing archive support without changing existing key status or expiry. Back up the database with its history; the table and trigger belong together.
+
+
+### Validation request limiting
+
+The reviewed Worker requires a `VALIDATION_LIMITER` binding. Before deploying this version, copy the `ratelimits` section from `wrangler.example.jsonc` into your existing private `wrangler.jsonc`, preserving its account, database and other settings:
+
+```json
+"ratelimits": [
+  {"name": "VALIDATION_LIMITER", "namespace_id": "1001", "simple": {"limit": 120, "period": 60}}
+]
+```
+
+Use a unique namespace ID within the account if `1001` already belongs to a different limiter. The allowance is 120 structurally valid validation requests per source IP per minute at each Cloudflare location. Shared company networks share that allowance. The Worker uses Cloudflare's ingress IP header, not a supplied licence key or X-Forwarded-For value. It returns HTTP 429 with a 60-second retry hint before database/signing work when limited. Wait a minute before retrying. Missing or failing limiter configuration returns HTTP 503 and blocks new audits safely. Running audits and saved reports are unaffected.
+
+These are approximate per-location limits, not a strict global cap or protection against distributed callers. See [Cloudflare rate-limit binding documentation](https://developers.cloudflare.com/workers/runtime-apis/bindings/rate-limit/).
+
+After the source change is reviewed and merged, validate the configuration from the `licence-service` directory:
+
+```powershell
+node .\node_modules\wrangler\bin\wrangler.js deploy --dry-run
+```
+
+A dry run does not update Cloudflare. Deploy only after reviewing the dry-run output and confirming that the limiter binding is present:
+
+```powershell
+node .\node_modules\wrangler\bin\wrangler.js deploy
+```
+
+This is a separate production update: pushing GitHub changes does not deploy it. Preserve the existing `SIGNING_JWK`; do not rerun signing setup. After deployment, run `M365-LOA.exe --licence-check` from an existing company package. The public health endpoint alone does not verify the limiter, database or signing key.
 
 ## Releases and limits
 

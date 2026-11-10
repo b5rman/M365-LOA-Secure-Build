@@ -4,14 +4,14 @@ import {join,resolve,relative,isAbsolute} from 'node:path';
 import {randomUUID,createHash} from 'node:crypto';
 import {root,privateDir,query} from './src/local-tools.mjs';
 import {newLicence,issueSql,statusSql} from './src/admin-core.mjs';
-import {chooseLicence} from './src/company-selection.mjs';
+import {chooseLicence,parsePackageOptions,inspectionArgs} from './src/company-selection.mjs';
 function python(args){const r=spawnSync('python',[join(root,'company_package.py'),...args],{cwd:root,encoding:'utf8',timeout:120000,windowsHide:true});if(r.error)throw r.error;if(r.status!==0)throw Error(r.stderr.trim()||'Archive preparation failed');return JSON.parse(r.stdout);}
-const args=process.argv.slice(2), options={};let fresh=null,folder=null,requestFile=null,published=false;
+let fresh=null,folder=null,requestFile=null,published=false;
 try{
- for(let i=0;i<args.length;i+=2){const name=args[i],value=args[i+1];if(!['--company','--licence-id','--release-zip','--expires-at'].includes(name)||value===undefined||Object.hasOwn(options,name))throw Error('Invalid company packaging arguments');options[name]=value;}
+ const options=parsePackageOptions(process.argv.slice(2));
  const company=options['--company']?.trim();
  if(!company||company.length>200||/[\x00-\x1f\x7f]/.test(company))throw Error('Provide a company name of 1–200 characters without control characters.');
- const base=python(['inspect',...(options['--release-zip']?['--release-zip',options['--release-zip']]:[])]);
+ const base=python(inspectionArgs(options));
  const rows=query('SELECT id,label,status,key_hash,expires_at FROM licences;').flatMap(x=>x.results||[]);
  let selected=chooseLicence(company,rows,options['--licence-id'],options['--expires-at']);
  const privateRoot=privateDir();

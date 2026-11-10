@@ -67,16 +67,18 @@ def prepare(source,out,company,licence_id,key,expires_at):
     return {'pendingZip':str(pending),'zip':str(final),'zipSha256':digest(pending.read_bytes()),'sourceZip':str(Path(source).resolve()),'sourceZipSha256':source_hash,'company':company.strip(),'licenceId':licence_id,'files':7,'companyMetadata':metadata,'releaseMetadata':release,'verificationExe':str(verification/'M365-LOA.exe'),'verificationKey':str(verification/'LOA-Licence.key')}
 
 def main():
-    parser=argparse.ArgumentParser();parser.add_argument('action',choices=['inspect','prepare']);parser.add_argument('--release-zip');parser.add_argument('--request-file');args=parser.parse_args()
-    root=Path(__file__).resolve().parent;published=root.parent/'releases/published'
+    parser=argparse.ArgumentParser();parser.add_argument('action',choices=['inspect','prepare']);parser.add_argument('--release-zip');parser.add_argument('--release-root');parser.add_argument('--request-file');args=parser.parse_args()
+    root=Path(__file__).resolve().parent
     if args.action=='inspect':
-        if args.release_zip:source=Path(args.release_zip).resolve()
+        release_root=Path(args.release_root).absolute() if args.release_root else root.parent/'releases'
+        no_links(release_root);published=release_root/'published';no_links(published)
+        if args.release_zip:source=Path(args.release_zip).absolute()
         else:
             candidates=list(published.glob('*/M365-LOA-Secure.zip'))
             if not candidates:raise ValueError('No completed releases found')
             source=max(candidates,key=lambda p:p.parent.stat().st_mtime_ns)
-        no_links(source)
-        if not source.is_relative_to(published.resolve()):raise ValueError('Use a verified ZIP from the private releases/published directory')
+        no_links(source);source=source.resolve()
+        if not source.is_relative_to(published.resolve()):raise ValueError('Use a verified ZIP from the configured release root published directory')
         _,release,sha=read_base(source);print(json.dumps({'sourceZip':str(source),'sourceZipSha256':sha,'version':release['version']}))
     else:
         request=json.loads(Path(args.request_file).read_text(encoding='utf-8'))

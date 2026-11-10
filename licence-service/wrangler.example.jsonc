@@ -15,5 +15,15 @@
       "database_name": "loa-licences",
       "database_id": "YOUR_D1_DATABASE_ID"
     }
+  ],
+  "ratelimits": [
+    {
+      "name": "VALIDATION_LIMITER",
+      "namespace_id": "1001",
+      "simple": {
+        "limit": 120,
+        "period": 60
+      }
+    }
   ]
 }

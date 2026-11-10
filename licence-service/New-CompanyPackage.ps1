@@ -4,11 +4,13 @@ param(
     [Parameter(Mandatory)][ValidateNotNullOrEmpty()][string]$Company,
     [string]$LicenceId,
     [string]$ReleaseZip,
-    [string]$ExpiresAt
+    [string]$ExpiresAt,
+    [string]$ReleaseRoot
 )
 $ErrorActionPreference='Stop'
 $packageArguments=@((Join-Path $PSScriptRoot 'package-company.mjs'),'--company',$Company)
 if($LicenceId){$packageArguments+=@('--licence-id',$LicenceId)}
+if($ReleaseRoot){$packageArguments+=@('--release-root',$ReleaseRoot)}
 if($ReleaseZip){$packageArguments+=@('--release-zip',$ReleaseZip)}
 if($ExpiresAt){$packageArguments+=@('--expires-at',$ExpiresAt)}
 & node @packageArguments

@@ -1,8 +1,15 @@
 name: Secure checks
+run-name: ${{ inputs.isolation_request != '' && format('Runner isolation {0}', inputs.isolation_request) || 'Secure checks' }}
 
 on:
   pull_request:
   workflow_dispatch:
+    inputs:
+      isolation_request:
+        description: Local runner isolation request ID (leave empty for normal checks)
+        required: false
+        default: ''
+        type: string
 
 permissions:
   contents: read
@@ -13,7 +20,7 @@ concurrency:
 
 jobs:
   checks:
-    name: Secure checks
+    name: ${{ inputs.isolation_request != '' && 'Runner isolation refresh' || 'Secure checks' }}
     if: github.actor == github.repository_owner && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: [self-hosted, Windows, X64, loa-secure-build]
     timeout-minutes: 20
@@ -26,14 +33,22 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Verify pending local isolation request
+        if: github.event_name == 'workflow_dispatch' && inputs.isolation_request != ''
+        shell: pwsh
+        env:
+          LOA_ISOLATION_REQUEST: ${{ inputs.isolation_request }}
+        run: pwsh -NoProfile -NonInteractive -File ./scripts/Test-RunnerIsolation.ps1 -RequestId $env:LOA_ISOLATION_REQUEST
       - name: Verify restricted runner identity and workspace isolation
+        if: inputs.isolation_request == ''
         shell: pwsh
         run: pwsh -NoProfile -NonInteractive -File ./scripts/Test-RunnerIsolation.ps1
       - name: Run the same checks as the local maintainer
+        if: inputs.isolation_request == ''
         shell: pwsh
         run: ./Invoke-Checks.ps1
       - name: Show diagnostic logs on failure
-        if: failure()
+        if: failure() && inputs.isolation_request == ''
         shell: pwsh
         run: |
           Get-ChildItem -Path checks/runs -Recurse -File -ErrorAction SilentlyContinue |

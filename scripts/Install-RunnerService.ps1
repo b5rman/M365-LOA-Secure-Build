@@ -74,7 +74,7 @@ try {
     # Restrict the service independently of editable workflow conditions.
     $serviceSid=[Security.Principal.SecurityIdentifier]::new('S-1-5-20')
     $inherit=[Security.AccessControl.InheritanceFlags]'ContainerInherit, ObjectInherit'
-    $probes=[Collections.Generic.List[string]]::new()
+    Import-Module (Join-Path $PSScriptRoot 'RunnerIsolation.psm1') -Force
     $aclFailures=0
     foreach($privateRoot in @('D:\M365-LOA-Secure-Build','D:\M365-LOA-v2','D:\M365-LOA-Secure','D:\M365-LOA-Colleagues')){
         if(-not(Test-Path -LiteralPath $privateRoot)){continue}
@@ -84,12 +84,7 @@ try {
         $acl.SetAccessRule([Security.AccessControl.FileSystemAccessRule]::new($serviceSid,'FullControl',$inherit,'None','Deny'))
         Set-Acl -LiteralPath $privateRoot -AclObject $acl
         # Protect sensitive descendants explicitly, including files with protected ACLs.
-        $sensitive=Get-ChildItem -LiteralPath $privateRoot -File -Recurse -Force | Where-Object {
-            $_.FullName -like '*\licence-service\private\*' -or
-            $_.Extension -in @('.key','.pfx','.p12','.pem','.zip','.exe') -or
-            $_.Name -in @('client-config.json','wrangler.jsonc','LOA-Connection.json','LOA-Engagement.json','BuildInfo.cs','payload.bin') -or
-            $_.DirectoryName -like '*\output*'
-        }
+        $sensitive=@(Get-RunnerProbePaths -PrivateRoots @($privateRoot) | ForEach-Object { Get-Item -LiteralPath $_ -Force })
         foreach($file in $sensitive){
             if($file.Attributes -band [IO.FileAttributes]::ReparsePoint){throw 'Sensitive file is a link; inspect before provisioning.'}
             $fileAcl=[IO.FileSystemAclExtensions]::GetAccessControl($file,[Security.AccessControl.AccessControlSections]::Access)
@@ -106,46 +101,11 @@ try {
                     $aclFailures++
                 }
             }
-            $probes.Add($file.FullName)
         }
     }
-    @($probes.ToArray()) | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $runnerRoot 'isolation-probes.json') -Encoding utf8
-    Write-Output "Verifying $($probes.Count) sensitive paths as Network Service; $aclFailures ACL updates were refused."
-    $verifier=Join-Path $runnerRoot 'tools\Test-RunnerIsolation.ps1'
-    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Test-RunnerIsolation.ps1') -Destination $verifier -Force
-    $probeManifest=Join-Path $runnerRoot 'isolation-probes.json'
-    $preflightResult=Join-Path $runnerRoot 'isolation-preflight.json'
-    Set-Content -LiteralPath $preflightResult -Value '{}' -Encoding utf8
-    foreach($readable in @($verifier,$probeManifest)){
-        $acl=Get-Acl -LiteralPath $readable
-        $acl.SetAccessRule([Security.AccessControl.FileSystemAccessRule]::new($serviceSid,'ReadAndExecute','Allow'))
-        Set-Acl -LiteralPath $readable -AclObject $acl
-    }
-    $acl=Get-Acl -LiteralPath $preflightResult
-    $acl.SetAccessRule([Security.AccessControl.FileSystemAccessRule]::new($serviceSid,'Modify','Allow'))
-    Set-Acl -LiteralPath $preflightResult -AclObject $acl
-    $taskName='LOA-Isolation-'+[guid]::NewGuid().ToString('N')
-    $taskAction=New-ScheduledTaskAction -Execute 'C:\Program Files\PowerShell\7\pwsh.exe' -Argument ('-NoProfile -NonInteractive -File "'+$verifier+'" -ProbeManifest "'+$probeManifest+'" -ResultPath "'+$preflightResult+'"')
-    $taskPrincipal=New-ScheduledTaskPrincipal -UserId 'S-1-5-20' -LogonType ServiceAccount
-    try {
-        Register-ScheduledTask -TaskName $taskName -Action $taskAction -Principal $taskPrincipal -Force | Out-Null
-        Start-ScheduledTask -TaskName $taskName
-        $deadline=(Get-Date).AddMinutes(3)
-        do {
-            Start-Sleep -Seconds 1
-            $taskInfo=Get-ScheduledTaskInfo -TaskName $taskName
-            $taskState=(Get-ScheduledTask -TaskName $taskName).State
-        } while(($taskInfo.LastRunTime.Year -lt 2000 -or $taskState -in @('Running','Queued')) -and (Get-Date) -lt $deadline)
-        if($taskState -in @('Running','Queued')){throw 'Service-account isolation verification timed out.'}
-        $verified=Get-Content -LiteralPath $preflightResult -Raw | ConvertFrom-Json
-        if($taskInfo.LastTaskResult -ne 0 -or $verified.verified -ne $true -or $verified.sid -ne 'S-1-5-20' -or $verified.probeCount -ne $probes.Count){
-            throw "Service-account isolation verification failed. Inspect $preflightResult; no service access was granted."
-        }
-    } finally {
-        Stop-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
-        Unregister-ScheduledTask -TaskName $taskName -Confirm:$false -ErrorAction SilentlyContinue
-    }
-    Write-Output 'Service-account file access is denied. Proceeding with runner registration.'
+    if($aclFailures){Write-Output "$aclFailures files rejected ACL updates; actual service-account denial must still pass."}
+    $isolation=Invoke-RunnerProbeRefresh
+    Write-Output "Service-account file access is denied for $($isolation.probeCount) paths. Proceeding with runner registration."
     $runnerAcl=Get-Acl -LiteralPath $runnerRoot
     $runnerAcl.SetAccessRule([Security.AccessControl.FileSystemAccessRule]::new($serviceSid,'FullControl',$inherit,'None','Allow'))
     @{startedAt=(Get-Date).ToUniversalTime().ToString('o');runnerRoot=$runnerRoot;serviceAccessGranted=$true} | ConvertTo-Json | Set-Content -LiteralPath $provisionMarker -Encoding utf8

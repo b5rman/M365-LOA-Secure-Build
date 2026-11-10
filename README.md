@@ -40,7 +40,8 @@ The command creates a temporary source-only Git checkout from your tracked worki
 
 - Publication guard and its nine self-tests.
 - Syntax checks for all tracked Python, JavaScript and PowerShell sources.
-- The 52 existing release/service/packaging tests plus runner/manual regression tests.
+- Release, service, packaging and runner regression tests.
+- Compilation of the real launcher source/project with synthetic resources, including a deliberate compile-error regression. This is a managed build; distribution still requires the full NativeAOT release build.
 - Native C# licence verification and HTTP failure tests, with generated temporary keys and mocked transport.
 - Generic maintainer-manual generation and checks for sections, internal links and copy buttons.
 
@@ -70,6 +71,42 @@ The service starts with Windows. Your PC must be awake and online; you do not ne
 
 Run this only when the runner is idle. This is a one-time provisioning command: it records a marker outside the job-writable runner folder and refuses attempts after granting service access. A failed pre-grant attempt can resume only while the marker confirms no service access was granted, no service exists, and the runner ACL still grants access only to the maintainer, Administrators and SYSTEM. It also checks Windows service registration before executing any runner tools, so a fresh checkout cannot bypass that protection. For recovery, provision fresh verified runner binaries and dependencies; never run a previously job-writable interpreter or config.cmd as Administrator. Inspect installation errors before proceeding; do not bypass the marker. The script requires the official runner package to be already installed at the path above, verifies repository identity, prepares its own Python environment, restricts its access, and registers a Network Service runner. It removes the old sign-in shortcut. It does not modify the other runners on this PC. Registration tokens are requested at runtime and are never stored in the repository.
 
+
+
+### Refresh remotely without a Windows administrator prompt
+
+With the existing Secure runner online and idle, use an ordinary PowerShell 7 window under your maintainer account:
+
+```powershell
+& 'D:\M365-LOA-Secure-Build\scripts\Update-RunnerIsolation.ps1' -UseExistingRunner
+```
+
+Keep the runner service running for this option. GitHub CLI must be signed in as the repository owner. Commit and push the reviewed source first; the command checks that the local branch matches GitHub. It creates a protected local candidate list, then asks the existing Network Service runner to verify read/write denial. Only a random request ID goes to GitHub; file paths and contents remain local. A successful result must match the candidate hash, file count and service identity before the list replaces the previous manifest.
+
+An incomplete or failed refresh leaves the old list intact and blocks normal checks with an incomplete-refresh message. Inspect the manual verification job in GitHub Actions and retry this same command after correcting the reported problem. The next attempt uses a new request ID. Do not remove the pending marker or edit the file list by hand. If the runner is offline or busy, the command stops before starting a refresh; retry when it is available. This option does not create a scheduled task, reinstall the service or change private-file permissions.
+
+The administrator method below remains available for first installation or maintenance when the existing runner cannot be used. A pending existing-runner refresh must be completed through the same option before switching methods.
+
+### Refresh runner isolation after workspace changes
+
+After creating or removing releases, company packages, keys or sensitive audit files, open **PowerShell 7 as Administrator** and run:
+
+```powershell
+$ErrorActionPreference = 'Stop'
+Stop-Service -Name 'actions.runner.b5rman-M365-LOA-Secure-Build.DESKTOP-LOA-Secure'
+& 'D:\M365-LOA-Secure-Build\scripts\Update-RunnerIsolation.ps1'
+```
+
+Wait for active jobs to finish before stopping this dedicated runner. Keep it stopped if the refresh fails. Restart it only after the command confirms a successful refresh:
+
+```powershell
+Start-Service -Name 'actions.runner.b5rman-M365-LOA-Secure-Build.DESKTOP-LOA-Secure'
+```
+
+The refresh discovers the current sensitive files, rejects links except dependency-directory aliases (`node_modules`) within the same protected root, and uses a temporary Network Service task to verify that each file cannot be opened for reading or writing. It does not read file contents or loosen workspace permissions. Only a successful verification replaces `C:\ProgramData\M365-LOA-Secure-Runner\isolation-probes.json`; a failed refresh preserves the previous list. That directory permits the runner to read the list but not change it. The task and temporary files are removed afterwards.
+
+If a refresh fails, keep the runner stopped until a refresh succeeds; then restart it with the command above. Inspect the reported permissions or linked path before retrying. Do not rerun the installation command, edit the probe list by hand, or relax the deny rules. Existing installations temporarily use the old list until the first successful refresh; the GitHub job prints a migration warning in that case. New installations use the protected list immediately. Successful refresh records that migration is complete; if the protected manifest is later missing, checks fail instead of returning to the old list.
+
 Use GitHub **Repository Settings > Actions > Runners** to see online/busy status. Windows **Services** controls start/stop/restart; the service name is in `service-install-result.json` in the runner folder. Stopping/starting it needs administrator rights. Installation diagnostics are in `service-install.log`, runner diagnostics in `_diag`, and each job prints its check-summary path. Let active jobs finish before maintenance. When retiring the PC, remove the runner using GitHub's documented runner-removal process.
 
 Wait for **Secure checks** to pass before merging. GitHub reported that enforcing branch protection for this private repository requires upgrading the current plan; until enabled, this is a maintainer rule rather than a GitHub-enforced merge block. Keep the repository private.
@@ -82,6 +119,8 @@ Cubic can review the same PR after you grant its GitHub App access to this repos
 .\New-SecureRelease.ps1 -SourceRef '<tested-main-repo-commit>' -SourceRepo 'D:\M365-LOA-v2'
 .\licence-service\New-CompanyPackage.ps1 -Company 'Example company'
 ```
+
+For an alternate output folder, supply the same `-ReleaseRoot 'E:\LOA-Releases'` to both commands. Packaging accepts only verified ZIPs beneath that root's `published` directory.
 
 Send the completed company ZIP, not the private base release or this repository. The existing local workspace contains the current operational manuals and configuration; those stay ignored by Git.
 
