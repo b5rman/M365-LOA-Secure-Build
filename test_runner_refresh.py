@@ -87,7 +87,15 @@ if($request.Candidate -ne (Join-Path $stage 'candidate.json')){throw 'Wrong cand
 try {Get-RunnerProbeRequest -StateRoot $state -RequestId ([guid]::NewGuid().ToString('N'));throw 'accepted stale request'}
 catch {if($_.Exception.Message -notlike '*current*'){throw}}
 try {Get-RunnerProbeRequest -StateRoot $state -RequestId '../outside';throw 'accepted traversal'}
-catch {if($_.Exception.Message -eq 'accepted traversal'){throw}}
+catch {if($_.FullyQualifiedErrorId -ne 'ParameterArgumentValidationError,Get-RunnerProbeRequest'){throw}}
+Remove-Item -LiteralPath (Join-Path $state 'refresh.pending')
+$legacy=Join-Path $root 'legacy.json';Set-Content -LiteralPath $legacy -Value '["old"]'
+if((Get-RunnerActiveManifest -StateRoot $state -LegacyPath $legacy) -ne $legacy){throw 'Initial migration fallback failed'}
+Set-Content -LiteralPath (Join-Path $state 'manifest-established') -Value '1'
+try {Get-RunnerActiveManifest -StateRoot $state -LegacyPath $legacy;throw 'accepted stale fallback'}
+catch {if($_.Exception.Message -notlike '*protected manifest is missing*'){throw}}
+$active=Join-Path $state 'isolation-probes.json';Set-Content -LiteralPath $active -Value '["current"]'
+if((Get-RunnerActiveManifest -StateRoot $state -LegacyPath $legacy) -ne $active){throw 'Wrong active manifest'}
 """,encoding='utf-8')
             result=subprocess.run(['pwsh','-NoProfile','-File',str(harness),str(MODULE),str(root)],capture_output=True,text=True)
             self.assertEqual(result.returncode,0,result.stdout+result.stderr)

@@ -32,7 +32,7 @@ try {
         $request=Get-RunnerProbeRequest -RequestId $RequestId
         $ProbeManifest=$request.Candidate;$ResultPath=$request.Result
         if($env:GITHUB_SHA -ne $request.ExpectedHead){throw 'Verification workflow revision differs from the requested source revision.'}
-    }elseif(-not $PSBoundParameters.ContainsKey('ProbeManifest')){Assert-RunnerRefreshReady}
+    }elseif(-not $PSBoundParameters.ContainsKey('ProbeManifest')){$ProbeManifest=Get-RunnerActiveManifest}
     if([Security.Principal.WindowsIdentity]::GetCurrent().User.Value -ne 'S-1-5-20'){
         throw 'This check must run as Network Service.'
     }
@@ -45,10 +45,6 @@ try {
         catch [System.UnauthorizedAccessException] { continue }
         catch [System.Management.Automation.ItemNotFoundException] { continue }
         throw "Runner can access private workspace: $privateRoot"
-    }
-    if(-not $RequestId -and -not $PSBoundParameters.ContainsKey('ProbeManifest') -and -not(Test-Path -LiteralPath $ProbeManifest)){
-        Write-Warning 'Using the legacy runner probe list. Run scripts/Update-RunnerIsolation.ps1 with -UseExistingRunner to migrate it without an administrator prompt.'
-        $ProbeManifest='C:\GitHub-Runners\M365-LOA-Secure-Build\isolation-probes.json'
     }
     if($RequestId -or $ProbeManifest -eq 'C:\ProgramData\M365-LOA-Secure-Runner\isolation-probes.json'){
         $writable=$false

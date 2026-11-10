@@ -69,6 +69,19 @@ function Assert-RunnerRefreshReady {
     param([string]$StateRoot='C:\ProgramData\M365-LOA-Secure-Runner')
     if(Test-Path -LiteralPath (Join-Path $StateRoot 'refresh.pending')){throw 'Runner isolation refresh is incomplete. Complete a successful refresh before running normal checks.'}
 }
+function Get-RunnerActiveManifest {
+    param([string]$StateRoot='C:\ProgramData\M365-LOA-Secure-Runner',[string]$LegacyPath='C:\GitHub-Runners\M365-LOA-Secure-Build\isolation-probes.json')
+    Assert-RunnerRefreshReady -StateRoot $StateRoot
+    $active=Join-Path $StateRoot 'isolation-probes.json'
+    $established=Join-Path $StateRoot 'manifest-established'
+    foreach($path in @($active,$established)){Assert-RunnerPathUnlinked $path}
+    if(Test-Path -LiteralPath $active -PathType Leaf){return $active}
+    if(Test-Path -LiteralPath $established){throw 'The protected manifest is missing after migration. Complete a successful refresh; legacy fallback is disabled.'}
+    Assert-RunnerPathUnlinked $LegacyPath
+    if(-not(Test-Path -LiteralPath $LegacyPath -PathType Leaf)){throw 'No runner isolation manifest is available. Complete a successful refresh.'}
+    Write-Warning 'Using the legacy runner probe list. Run scripts/Update-RunnerIsolation.ps1 with -UseExistingRunner to migrate it without an administrator prompt.'
+    return $LegacyPath
+}
 function Get-RunnerProbeRequest {
     param([Parameter(Mandatory)][ValidatePattern('^[a-f0-9]{32}$')][string]$RequestId,[string]$StateRoot='C:\ProgramData\M365-LOA-Secure-Runner')
     Assert-RunnerPathUnlinked $StateRoot
@@ -118,6 +131,7 @@ function Invoke-RunnerProbeRefresh {
         if($taskState -in @('Running','Queued') -or $info.LastTaskResult -ne 0){throw 'Runner isolation verification failed; the previous manifest is unchanged. Inspect workspace permissions before retrying.'}
         $destination=Join-Path $stateRoot 'isolation-probes.json'
         Publish-RunnerProbeManifest -Candidate $candidate -Result $result -Destination $destination
+        Set-Content -LiteralPath (Join-Path $stateRoot 'manifest-established') -Value '1' -Encoding utf8
         [pscustomobject]@{probeCount=$paths.Count;manifest=$destination;verified=$true}
     }finally{
         if($taskName){
@@ -181,6 +195,7 @@ function Invoke-ExistingRunnerProbeRefresh {
         if($null -eq $verified -or $verified.verified -ne $true){throw 'Runner verification failed or timed out. The old manifest is preserved and normal checks remain blocked. Inspect the verification job, then retry the refresh.'}
         $destination=Join-Path $stateRoot 'isolation-probes.json'
         Publish-RunnerProbeManifest -Candidate $candidate -Result $result -Destination $destination
+        Set-Content -LiteralPath (Join-Path $stateRoot 'manifest-established') -Value '1' -Encoding utf8
         Remove-Item -LiteralPath $marker -ErrorAction Stop
         [pscustomobject]@{probeCount=$paths.Count;manifest=$destination;verified=$true;requestId=$requestId}
     }finally{
@@ -190,4 +205,4 @@ function Invoke-ExistingRunnerProbeRefresh {
         $lock.Dispose()
     }
 }
-Export-ModuleMember -Function Get-RunnerProbePaths,Publish-RunnerProbeManifest,Invoke-RunnerProbeRefresh,Initialize-RunnerProbeState,Assert-RunnerRefreshReady,Get-RunnerProbeRequest,Invoke-ExistingRunnerProbeRefresh
+Export-ModuleMember -Function Get-RunnerProbePaths,Publish-RunnerProbeManifest,Invoke-RunnerProbeRefresh,Initialize-RunnerProbeState,Assert-RunnerRefreshReady,Get-RunnerActiveManifest,Get-RunnerProbeRequest,Invoke-ExistingRunnerProbeRefresh
