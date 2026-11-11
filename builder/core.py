@@ -21,12 +21,19 @@ def no_links(path):
     return p
 
 def run_text(argv,cwd,timeout=120):
-    result=subprocess.run([str(a) for a in argv],cwd=cwd,capture_output=True,text=True,encoding='utf-8',errors='replace',timeout=timeout,**HIDDEN)
-    if result.returncode:raise RuntimeError(f'{Path(str(argv[0])).name} failed (exit {result.returncode}). Check authentication/prerequisites in Status and the maintainer guide.')
-    if len(result.stdout)>8*1024*1024:raise ValueError('Command response exceeds the size limit.')
-    return result.stdout
+    with subprocess.Popen([str(a) for a in argv],cwd=cwd,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,encoding='utf-8',errors='replace',**HIDDEN) as process:
+        try:stdout,_=process.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            # Read-only tools have a bounded wait. Stop descendants before releasing the operation lock.
+            if os.name=='nt':subprocess.run(['taskkill','/PID',str(process.pid),'/T','/F'],capture_output=True,timeout=30,**HIDDEN)
+            else:process.kill()
+            process.communicate()
+            raise
+        if process.returncode:raise RuntimeError(f'{Path(str(argv[0])).name} failed (exit {process.returncode}). Check authentication/prerequisites in Status and the maintainer guide.')
+        if len(stdout)>8*1024*1024:raise ValueError('Command response exceeds the size limit.')
+        return stdout
 
-def run_json(argv,cwd):return json.loads(run_text(argv,cwd))
+def run_json(argv,cwd,timeout=120):return json.loads(run_text(argv,cwd,timeout))
 def git(source,*args):return run_text(['git','-C',str(source),*args],source).strip()
 def version_at(source,commit):
     text=git(source,'show',commit+':CHANGELOG.md')
@@ -58,7 +65,30 @@ def evidence_status(runs,commit,branch):
         latest.append(max(matches,key=lambda r:(r.get('createdAt',''),r.get('databaseId',0))))
     if any(r.get('status')!='completed' for r in latest):return 'Checks running'
     if any(r.get('conclusion')!='success' for r in latest):return 'Checks failed'
+    if not all(r.get('executed') is True for r in latest):return 'Checks passed; test execution unverified'
     return 'GitHub checks passed'
+
+def executed_tests(payload,workflow):
+    required={'Pester Tests':{'Run Pester Tests'},'PowerShell Static Analysis':{'Analyze Git-visible PowerShell','Verify analyzer contract'}}.get(workflow,set())
+    if not required:return False
+    steps={s.get('name') for j in payload.get('jobs',[]) if j.get('conclusion')=='success' for s in j.get('steps',[]) if s.get('status')=='completed' and s.get('conclusion')=='success'}
+    return required<=steps
+
+def attach_execution_evidence(runs,commits,repo,source):
+    from concurrent.futures import ThreadPoolExecutor
+    latest={}
+    for run in runs:
+        if run.get('headSha') not in commits or run.get('workflowName') not in ('Pester Tests','PowerShell Static Analysis'):continue
+        key=(run['headSha'],run['workflowName'])
+        if key not in latest or (run.get('createdAt',''),run.get('databaseId',0))>(latest[key].get('createdAt',''),latest[key].get('databaseId',0)):latest[key]=run
+    def inspect(run):
+        run['executed']=False
+        if run.get('conclusion')!='success' or not isinstance(run.get('databaseId'),int):return
+        try:
+            data=run_json(['gh','api',f"repos/{repo}/actions/runs/{run['databaseId']}/jobs?filter=latest&per_page=100"],source)
+            run['executed']=executed_tests(data,run['workflowName'])
+        except (OSError,RuntimeError,ValueError,subprocess.TimeoutExpired):pass
+    with ThreadPoolExecutor(max_workers=4) as pool:list(pool.map(inspect,latest.values()))
 
 def add_verified_sources(rows,workspace,source,ref):
     result=[dict(row) for row in rows];by_commit={row['commit']:row for row in result}
@@ -95,6 +125,8 @@ def discover_versions(source,refresh=False,emit=lambda row:None,workspace=None):
     rows=release_points(source,ref)
     try:
         runs=run_json(['gh','run','list','--repo',repo,'--branch',branch,'--event','push','--limit','1000','--json','headSha,headBranch,event,workflowName,status,conclusion,createdAt,databaseId,url'],source)
+        emit({'type':'progress','message':'Verifying the actual GitHub test and analysis steps...'})
+        attach_execution_evidence(runs,{row['commit'] for row in rows},repo,source)
         for row in rows:row['evidence']=evidence_status(runs,row['commit'],branch)
     except (RuntimeError,ValueError,subprocess.TimeoutExpired,OSError):
         warning=(warning+' GitHub test evidence is unavailable; use Status to check access.').strip()
@@ -226,7 +258,7 @@ def create_package(workspace,source,request,emit):
     if key_id:cmd+=['-LicenceId',key_id]
     elif request.get('expiry'):cmd+=['-ExpiresAt',request['expiry']]
     emit({'type':'progress','message':'Creating and validating the company ZIP online...'})
-    return validate_package_result(workspace,run_json(cmd,workspace),archive,company,key_id)
+    return validate_package_result(workspace,run_json(cmd,workspace,timeout=None),archive,company,key_id)
 
 def status(workspace,source):
     rows=[{'item':name,'status':'Available' if shutil.which(name) else 'Missing'} for name in ['pwsh','git','python','node','dotnet','gh']]
@@ -260,7 +292,8 @@ def execute(workspace,source,request,emit):
     if action=='package':return create_package(workspace,source,request,emit)
     if action=='list':return {'keys':key_rows(run_json(command_for(workspace,action,request),workspace))}
     if action in MUTATIONS:
-        run_json(command_for(workspace,action,request),workspace)
+        # Mutations own per-stage timeouts/rollback. Keep the GUI lock until the entire command exits.
+        run_json(command_for(workspace,action,request),workspace,timeout=None)
         # Confirm state through a fresh read; never use mutation output as proof of current status.
         return {'keys':key_rows(run_json(command_for(workspace,'list',{'includeDeleted':True}),workspace)),'message':'Key operation completed; list refreshed.'}
     raise ValueError('Unknown operation.')

@@ -49,3 +49,9 @@ Files: scripts/run_checks.py, .gitignore, repository-files.json, docs/templates/
 Pre-flight: Task 2 consumes Task 1 JSON protocol; Task 3 adds both suites. No other shared writer.
 Ruling: execute inline under the user's implementation approval; no additional plan or execution-method confirmation needed (developer autonomy instructions).
 Ruling: prefer rebuilding over reusing when current tool hash compatibility cannot be established. Existing verified source receipts can inform the list independently of archive reuse.
+
+Task 1: controller implemented; regression suite covers exact revisions, real workflow steps, expiry epochs, safe arguments, receipts, archive reuse and complete process lifecycle.
+Task 2: WinForms UI implemented; process/controller tests cover busy gates, uncertain mutation refresh, malformed responses and explicit multi-key selection. Synthetic layout rendered and inspected. Read-only live version/key-list and GitHub/Cloudflare status verified. Desktop automation cannot enumerate the tool-launched windows; direct process state and native render tests were used, not a claimed desktop click-through.
+Task 3: shared suite expanded from 10 to 12 stages; all passed before final review fixes. Full final suite will run again after fixes.
+Ruling: native worktree service did not return a checkout; terminated the pending request and used a dedicated feature branch in the clean Secure workspace. Main and all private release/key files preserved.
+Review findings on 005c608: multiple-key default selection, missing persisted failure/log path, wrapper timeout abandoning backend children, and workflow success despite skipped execution. Added targeted tests and fixed all four. Mutation/package commands now wait through backend-owned stage timeouts/rollback; read-only timed-out process trees are stopped.

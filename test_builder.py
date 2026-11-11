@@ -30,13 +30,14 @@ class BuilderTests(unittest.TestCase):
 
     def test_evidence_requires_exact_push_and_both_latest_successes(self):
         c=self.core();sha='a'*40
-        runs=[dict(headSha=sha,event='push',headBranch='main',workflowName=n,status='completed',conclusion='success',createdAt='2026-01-01',url='https://github.com/example') for n in ['Pester Tests','PowerShell Static Analysis']]
+        runs=[dict(headSha=sha,event='push',headBranch='main',workflowName=n,status='completed',conclusion='success',createdAt='2026-01-01',executed=True,url='https://github.com/example') for n in ['Pester Tests','PowerShell Static Analysis']]
         self.assertEqual(c.evidence_status(runs,sha,'main'),'GitHub checks passed')
         self.assertEqual(c.evidence_status(runs,'b'*40,'main'),'Not verified')
         self.assertEqual(c.evidence_status([{**r,'event':'pull_request'} for r in runs],sha,'main'),'Not verified')
         self.assertEqual(c.evidence_status(runs+[dict(runs[0],conclusion='failure',createdAt='2026-01-02')],sha,'main'),'Checks failed')
         self.assertEqual(c.evidence_status(runs+[dict(runs[0],status='in_progress',createdAt='2026-01-02')],sha,'main'),'Checks running')
         self.assertEqual(c.evidence_status(runs[:1],sha,'main'),'Not verified')
+        self.assertEqual(c.evidence_status([{**r,'executed':False} for r in runs],sha,'main'),'Checks passed; test execution unverified')
 
     def test_arguments_preserve_company_as_data_and_never_interpolate_shell(self):
         c=self.core();name='A & B $(whoami) "test"'
@@ -113,7 +114,7 @@ class BuilderTests(unittest.TestCase):
             base=root/'chosen version.zip';base.write_bytes(b'base')
             output=private/'company-packages/run/out.zip';output.parent.mkdir(parents=True);output.write_bytes(b'zip')
             calls=[]
-            def provider(argv,cwd):
+            def provider(argv,cwd,**kwargs):
                 calls.append(argv)
                 if '-Action' in argv:return [{'id':identifier,'label':'A & B','status':'active','expires_at':None}]
                 return {'zip':str(output),'zipSha256':c.digest(output),'sourceZip':str(base),'sourceZipSha256':c.digest(base),'nativeLicenceCheck':'passed','files':7,'company':'A & B','licenceId':identifier}
@@ -123,6 +124,48 @@ class BuilderTests(unittest.TestCase):
                 result=c.create_package(root,root,{'company':'A & B','commit':'a'*40,'version':'1.0.0','id':identifier},lambda row:None)
             self.assertEqual(result['zip'],str(output));self.assertEqual(len(calls),2)
             self.assertEqual(calls[-1][-4:],['-ReleaseZip',str(base),'-LicenceId',identifier])
+
+    def test_job_execution_requires_real_test_and_analysis_steps(self):
+        c=self.core()
+        payload={'jobs':[{'conclusion':'success','steps':[{'name':'Run Pester Tests','status':'completed','conclusion':'skipped'}]}]}
+        self.assertFalse(c.executed_tests(payload,'Pester Tests'))
+        payload['jobs'][0]['steps'][0]['conclusion']='success'
+        self.assertTrue(c.executed_tests(payload,'Pester Tests'))
+        self.assertFalse(c.executed_tests(payload,'PowerShell Static Analysis'))
+
+    def test_timeout_does_not_leave_owned_child_running(self):
+        import time, os
+        c=self.core()
+        with tempfile.TemporaryDirectory() as tmp:
+            marker=Path(tmp)/'child-completed'
+            child="import time;from pathlib import Path;time.sleep(1.5);Path("+repr(str(marker))+").touch()"
+            parent="import subprocess,sys,time;subprocess.Popen([sys.executable,'-c',"+repr(child)+"]);time.sleep(10)"
+            with self.assertRaises(subprocess.TimeoutExpired):c.run_text(['python','-c',parent],Path(tmp),timeout=.5)
+            time.sleep(2)
+            self.assertFalse(marker.exists(),'Timed-out wrapper left its child running')
+
+    def test_failed_cli_operation_persists_safe_error_and_log_path(self):
+        import sys
+        self.core()
+        with tempfile.TemporaryDirectory() as tmp:
+            request={'workspace':tmp,'source':tmp,'action':'unknown'}
+            run=subprocess.run([sys.executable,str(self.path.parent/'cli.py')],input=json.dumps(request),capture_output=True,text=True,encoding='utf-8')
+            self.assertEqual(run.returncode,1)
+            result=json.loads(run.stdout.splitlines()[-1])
+            self.assertFalse(result['ok']);self.assertIn('log',result)
+            saved=json.loads(Path(result['log']).read_text(encoding='utf-8').splitlines()[-1])
+            self.assertEqual(saved['error'],result['error'])
+            self.assertFalse(saved['ok'])
+
+    def test_mutation_waits_for_backend_stage_timeouts_and_refreshes_once(self):
+        c=self.core();calls=[]
+        def provider(argv,cwd,**kwargs):
+            calls.append((argv,kwargs));return []
+        with patch.object(c,'run_json',side_effect=provider):
+            c.execute(Path('.'),Path('.'),{'action':'Revoke','id':'12345678-1234-1234-1234-123456789abc'},lambda row:None)
+        self.assertEqual(len(calls),2)
+        self.assertEqual(calls[0][1],{'timeout':None})
+        self.assertEqual(calls[1][0][calls[1][0].index('-Action')+1],'List')
 
     def test_backend_nonzero_and_malformed_json_are_failures(self):
         c=self.core()

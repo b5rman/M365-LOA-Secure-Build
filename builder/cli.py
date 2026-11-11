@@ -5,7 +5,7 @@ from core import ROOT, execute, failure_result, no_links, operation_lock, run_te
 
 def main():
     sys.stdout.reconfigure(encoding='utf-8')
-    request={};log=None
+    request={};log=None;logpath=None
     def emit(row):
         # Defense in depth: redact before both display and persistence.
         safe=json.loads(redact_json(row))
@@ -13,6 +13,7 @@ def main():
         print(encoded,flush=True)
         if log:log.write(encoded+'\n');log.flush()
     try:
+        if sys.version_info<(3,12):raise RuntimeError('Python 3.12 or newer is required.')
         raw=sys.stdin.buffer.readline(65537)
         if len(raw)>65536:raise ValueError('Request too large.')
         request=json.loads(raw.decode('utf-8-sig'))
@@ -38,7 +39,12 @@ def main():
         return 0
     except Exception as error:
         log=None
-        emit(failure_result(request.get('action'),error))
+        failure=failure_result(request.get('action'),error)
+        if logpath:
+            failure['log']=str(logpath)
+            with no_links(logpath).open('a',encoding='utf-8') as stream:
+                log=stream;emit(failure);log=None
+        else:emit(failure)
         return 1
 
 def redact_json(value):

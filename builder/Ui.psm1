@@ -45,6 +45,15 @@ function Read-BuilderOperation($State) {
         Write-Output $State.Result
     }
 }
+function Set-BuilderPackageKeys($Combo,$Keys,[string]$Company) {
+    $previous=$Combo.SelectedItem.id
+    $Combo.Items.Clear()
+    $eligible=@($Keys | Where-Object { $_.company -ieq $Company.Trim() -and $_.status -eq 'active' -and -not $_.expired })
+    foreach($key in $eligible){[void]$Combo.Items.Add([pscustomobject]@{id=$key.id;newKey=$false;display=('Reuse key '+$key.id+' | '+$key.expiry)})}
+    [void]$Combo.Items.Add([pscustomobject]@{id=$null;newKey=$true;display='Create a new key for this company'})
+    $Combo.SelectedIndex=if($eligible.Count -le 1){0}else{-1}
+    for($i=0;$i -lt $Combo.Items.Count;$i++){if($previous -and $Combo.Items[$i].id -eq $previous){$Combo.SelectedIndex=$i;break}}
+}
 function New-BuilderWindow {
     Add-Type -AssemblyName System.Windows.Forms
     Add-Type -AssemblyName System.Drawing
@@ -112,4 +121,4 @@ function Show-BuilderExpiryDialog([Windows.Forms.Form]$Owner,[string]$Title,[str
     if($dialog.ShowDialog($Owner) -eq 'OK'){$result=@{company=$name.Text;noExpiry=$none.Checked};if(-not $none.Checked){$result.expiry=$date.Value.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'")}}
     $dialog.Dispose();return $result
 }
-Export-ModuleMember -Function New-BuilderState,Start-BuilderOperation,Read-BuilderOperation,New-BuilderWindow,Show-BuilderExpiryDialog
+Export-ModuleMember -Function Set-BuilderPackageKeys,New-BuilderState,Start-BuilderOperation,Read-BuilderOperation,New-BuilderWindow,Show-BuilderExpiryDialog

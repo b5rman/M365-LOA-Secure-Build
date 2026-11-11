@@ -24,14 +24,7 @@ function Start-Action([hashtable]$Request){
     }catch{Notice $_.Exception.Message}
 }
 function Refresh-PackageKeys {
-    $previous=$view.PackageKey.SelectedItem.id
-    $view.PackageKey.Items.Clear()
-    foreach($key in $script:keys){
-        if($key.company -ieq $view.Company.Text.Trim() -and $key.status -eq 'active' -and -not $key.expired){[void]$view.PackageKey.Items.Add([pscustomobject]@{id=$key.id;newKey=$false;display=('Reuse key '+$key.id+' | '+$key.expiry)})}
-    }
-    [void]$view.PackageKey.Items.Add([pscustomobject]@{id=$null;newKey=$true;display='Create a new key for this company'})
-    $view.PackageKey.SelectedIndex=0
-    for($i=0;$i -lt $view.PackageKey.Items.Count;$i++){if($previous -and $view.PackageKey.Items[$i].id -eq $previous){$view.PackageKey.SelectedIndex=$i;break}}
+    Set-BuilderPackageKeys $view.PackageKey $script:keys $view.Company.Text
     Sync-Controls
 }
 function Render-Keys {
@@ -105,7 +98,7 @@ $timer.Add_Tick({
     try {
         if($state.Busy){
             foreach($event in @(Read-BuilderOperation $state)){
-                if($event.type -eq 'progress'){Log $event.message}
+                if($event.type -eq 'progress'){Log $event.message;if($event.log){Log ('Log: '+$event.log)}}
                 elseif($event.type -eq 'result'){
                     if($event.ok){
                         if($event.ContainsKey('versions')){

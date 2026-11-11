@@ -33,6 +33,12 @@ try {
     Assert ($view.Tabs.TabPages.Count -eq 3) 'Expected three working areas'
     Assert ($view.Version.DropDownStyle -eq 'DropDownList') 'Version field accepts arbitrary source text'
     Assert ($view.KeysGrid.ReadOnly) 'Key grid should be read-only'
+    $keys=@(@{id='1';company='Example';status='active';expired=$false;expiry='No expiry'},@{id='2';company='Example';status='active';expired=$false;expiry='No expiry'})
+    Set-BuilderPackageKeys $view.PackageKey $keys 'Example'
+    Assert ($view.PackageKey.SelectedIndex -eq -1) 'Multiple active keys silently chose one'
+    $view.PackageKey.SelectedIndex=1
+    Set-BuilderPackageKeys $view.PackageKey $keys 'Example'
+    Assert ($view.PackageKey.SelectedItem.id -eq '2') 'Explicit key selection was lost on refresh'
     $view.Form.Dispose()
     Write-Output 'Build Manager UI tests passed: busy gate, safe arguments, uncertainty, refresh, malformed output and window construction.'
 } finally {
