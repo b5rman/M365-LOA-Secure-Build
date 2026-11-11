@@ -29,6 +29,19 @@ def main():
     subprocess.run(['pwsh','-NoProfile','-File',str(root/'scripts/Initialize-Workspace.ps1')],cwd=root,check=True)
     subprocess.run([sys.executable,str(root/'render-maintainer-guide.py')],cwd=root,check=True)
     validate_manual((root/'MAINTAINER-GUIDE.html').read_text(encoding='utf-8'))
-    print('Generic manual render, sections, internal links and copy buttons passed.')
+    # An existing ignored maintainer file is not overwritten by a Git update.
+    maintainer=root/'MAINTAINER.md';original=maintainer.read_text(encoding='utf-8')
+    legacy=re.sub(r'(?ms)^## Local Build Manager\n.*?(?=^## |\Z)','',original)
+    if legacy==original:raise ValueError('Legacy manual fixture did not remove GUI section')
+    try:
+        maintainer.write_text(legacy,encoding='utf-8')
+        subprocess.run([sys.executable,str(root/'render-maintainer-guide.py')],cwd=root,check=True)
+        document=(root/'MAINTAINER-GUIDE.html').read_text(encoding='utf-8')
+        validate_manual(document)
+        if 'Start-BuildManager.ps1' not in document:raise ValueError('Legacy manual did not receive current GUI instructions')
+        if maintainer.read_text(encoding='utf-8')!=legacy:raise ValueError('Rendering overwrote private maintainer customizations')
+    finally:
+        maintainer.write_text(original,encoding='utf-8')
+    print('Generic and legacy manual renders, sections, links and command blocks passed.')
 
 if __name__=='__main__':main()

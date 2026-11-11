@@ -155,3 +155,32 @@ Use `licence-service/New-CompanyPackage.ps1 -Company 'Example company'` to combi
 ## Two manuals
 
 `INSTRUCTIONS.html` in each customer package is the auditor manual. `MAINTAINER-GUIDE.html` is the single private manual covering releases, company packaging, keys, Cloudflare and troubleshooting. The retired HTML manuals, redirects, old HTML backups and loose auditor previews were removed on 8 November 2026. Only `MAINTAINER-GUIDE.html` and the required `instructions-template.html` remain as HTML files at the workspace root. Customer auditor guides remain inside their packages; successful-release evidence is preserved. Refresh the private manual with `python render-maintainer-guide.py`; the old renderer wrappers have been retired.
+
+## Local Build Manager
+
+Open PowerShell 7 in the Secure build folder and run:
+
+```powershell
+.\Start-BuildManager.ps1
+```
+
+The local Windows app uses the same release, packaging and key commands described below. It does not require an administrator window. Keep the app in your private maintainer workspace; it is not part of the customer ZIP.
+
+1. In **Build & Package**, refresh versions from your LOA source repository (default `D:\M365-LOA-v2`). Select a named release. Each entry shows its date, evidence status and short revision; details show the full commit.
+2. Enter/select the company and choose its existing active key. To create a key for a new company, explicitly select **Create a new key** and confirm the expiry, or choose **No expiry**. For a company that already has keys, issue an additional key deliberately through **Company Keys** first.
+3. Click **Create company ZIP**. The app reuses an intact verified release only when its source revision and build inputs match. Otherwise it runs the normal isolated build and checks. Packaging receives that exact release, validates the included key online, and announces the ZIP only after verification.
+4. Click **Open output folder** and send the named company ZIP. Let an operation finish before closing the manager; the window remains responsive while it runs.
+
+**Version evidence:** GitHub checks passed means both LOA workflows and their actual Pester/analysis steps passed for that exact default-branch push. Green workflows with skipped or unavailable execution steps show Checks passed; test execution unverified and are not treated as tested defaults. Source tests passed means an intact completed local release contains matching source-test evidence. A version number alone is not test evidence. Unknown or unavailable evidence remains Not verified; the release command still runs all its source/package checks before publishing. The list includes up to 30 recent release points discovered from version declarations/explicit release commits, plus matching local verified build receipts. Later unreleased changes are not silently substituted for a release. Refresh fetches source refs but does not change your current checkout.
+
+**Company Keys:** Refresh the list, select a row and use Issue key, Change expiry, Revoke, Reactivate or Delete revoked key. Expiry input is explicitly UTC. Null expiry appears as No expiry. Changing expiry keeps the existing key. Reactivating a key does not extend its expiry. Deletion requires revocation first, permanently invalidates the key and retains private history. Raw keys are never displayed. Restore a missing private key file from backup before packaging it.
+
+**Status & Help:** Check tools/connections, sign in to GitHub or Cloudflare, or open this manual. Sign-in may open a console/browser; complete it and let the app finish checking access. The Cloudflare check uses a read-only database query. Existing CLI troubleshooting remains applicable.
+
+One operation runs at a time. Failed key operations are not retried automatically because the remote change may already have applied; refresh keys before retrying. Private GUI logs are stored under `licence-service/private/build-manager` and stay out of Git and customer ZIPs. Source-build diagnostic logs remain under `releases/runs`.
+
+To use another local source folder:
+
+```powershell
+.\Start-BuildManager.ps1 -SourceRepo 'D:\My-LOA-Source'
+```

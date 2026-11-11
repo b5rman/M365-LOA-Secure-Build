@@ -140,3 +140,7 @@ git push
 The tracked pre-commit hook runs the staged-file guard when enabled with `git config core.hooksPath .githooks`. This is defense in depth; inspect what you stage. Do not put tokens, licence keys, customer configuration or receipts into commits, even in this private repository.
 
 Keep a separate protected backup of your company keys, Cloudflare database/history and operational configuration. GitHub holds the maintained code, not those recovery materials.
+
+## Local Build Manager
+
+Run `pwsh -NoProfile -File .\Start-BuildManager.ps1` for the Windows maintainer app. It selects named LOA release versions, creates verified company ZIPs and manages keys using the existing commands. See **Local Build Manager** in the maintainer HTML guide. Private files stay in the existing private workspace.
