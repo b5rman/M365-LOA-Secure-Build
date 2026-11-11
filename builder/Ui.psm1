@@ -46,7 +46,9 @@ function Read-BuilderOperation($State) {
     }
 }
 function Set-BuilderPackageKeys($Combo,$Keys,[string]$Company) {
-    $previous=$Combo.SelectedItem.id
+    # A single eligible key was an automatic default, not an explicit choice.
+    $priorEligible=@($Combo.Items | Where-Object { -not $_.newKey }).Count
+    $previous=if($priorEligible -gt 1){$Combo.SelectedItem.id}else{$null}
     $Combo.Items.Clear()
     $eligible=@($Keys | Where-Object { $_.company -ieq $Company.Trim() -and $_.status -eq 'active' -and -not $_.expired })
     foreach($key in $eligible){[void]$Combo.Items.Add([pscustomobject]@{id=$key.id;newKey=$false;display=('Reuse key '+$key.id+' | '+$key.expiry)})}

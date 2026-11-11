@@ -36,6 +36,9 @@ try {
     $keys=@(@{id='1';company='Example';status='active';expired=$false;expiry='No expiry'},@{id='2';company='Example';status='active';expired=$false;expiry='No expiry'})
     Set-BuilderPackageKeys $view.PackageKey $keys 'Example'
     Assert ($view.PackageKey.SelectedIndex -eq -1) 'Multiple active keys silently chose one'
+    Set-BuilderPackageKeys $view.PackageKey @($keys[0]) 'Example'
+    Set-BuilderPackageKeys $view.PackageKey $keys 'Example'
+    Assert ($view.PackageKey.SelectedIndex -eq -1) 'An automatic single-key default survived a newly ambiguous list'
     $view.PackageKey.SelectedIndex=1
     Set-BuilderPackageKeys $view.PackageKey $keys 'Example'
     Assert ($view.PackageKey.SelectedItem.id -eq '2') 'Explicit key selection was lost on refresh'
