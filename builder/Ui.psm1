@@ -56,6 +56,10 @@ function Set-BuilderPackageKeys($Combo,$Keys,[string]$Company) {
     $Combo.SelectedIndex=if($eligible.Count -le 1){0}else{-1}
     for($i=0;$i -lt $Combo.Items.Count;$i++){if($previous -and $Combo.Items[$i].id -eq $previous){$Combo.SelectedIndex=$i;break}}
 }
+function Update-BuilderStartupQueue($Queue,[string]$Action,[bool]$Succeeded) {
+    # Key listing is independent of source/GitHub availability. Neither action mutates data.
+    if(-not $Succeeded -and $Action -ne 'versions'){$Queue.Clear()}
+}
 function New-BuilderWindow {
     Add-Type -AssemblyName System.Windows.Forms
     Add-Type -AssemblyName System.Drawing
@@ -123,4 +127,4 @@ function Show-BuilderExpiryDialog([Windows.Forms.Form]$Owner,[string]$Title,[str
     if($dialog.ShowDialog($Owner) -eq 'OK'){$result=@{company=$name.Text;noExpiry=$none.Checked};if(-not $none.Checked){$result.expiry=$date.Value.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'")}}
     $dialog.Dispose();return $result
 }
-Export-ModuleMember -Function Set-BuilderPackageKeys,New-BuilderState,Start-BuilderOperation,Read-BuilderOperation,New-BuilderWindow,Show-BuilderExpiryDialog
+Export-ModuleMember -Function Update-BuilderStartupQueue,Set-BuilderPackageKeys,New-BuilderState,Start-BuilderOperation,Read-BuilderOperation,New-BuilderWindow,Show-BuilderExpiryDialog

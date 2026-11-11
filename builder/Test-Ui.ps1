@@ -9,6 +9,11 @@ $folder=Join-Path ([IO.Path]::GetTempPath()) ('loa-ui-test-'+[guid]::NewGuid().T
 try {
     $fake=Join-Path $folder 'fake controller.py'
     @('import json, sys, time','request=json.loads(sys.stdin.readline())','print(json.dumps({"type":"progress","message":request.get("company","progress")}),flush=True)','time.sleep(.15)','if request["action"]=="Revoke":','    print(json.dumps({"type":"result","ok":False,"refreshKeys":True,"error":"uncertain"}),flush=True)','    sys.exit(1)','print(json.dumps({"type":"result","ok":True,"keys":[]}),flush=True)') | Set-Content -LiteralPath $fake -Encoding utf8
+    $queue=[Collections.Generic.Queue[string]]::new();$queue.Enqueue('list')
+    Update-BuilderStartupQueue $queue 'versions' $false
+    Assert ($queue.Count -eq 1 -and $queue.Peek() -eq 'list') 'Failed version lookup discarded independent key refresh'
+    Update-BuilderStartupQueue $queue 'list' $false
+    Assert ($queue.Count -eq 0) 'Unexpected startup queue after failed key refresh'
     $state=New-BuilderState
     Start-BuilderOperation $state @{action='Revoke';company='A & B $(whoami)'} $fake
     $blocked=$false

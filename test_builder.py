@@ -167,6 +167,14 @@ class BuilderTests(unittest.TestCase):
         self.assertEqual(calls[0][1],{'timeout':None})
         self.assertEqual(calls[1][0][calls[1][0].index('-Action')+1],'List')
 
+    def test_login_console_output_never_enters_json_channel(self):
+        import sys
+        c=self.core()
+        source="import sys;sys.path.insert(0,"+repr(str(self.path.parent))+ ");import core;core.run_console_command([sys.executable,'-c',\"print('console text only')\"],'.')"
+        result=subprocess.run([sys.executable,'-c',source],capture_output=True,text=True,creationflags=subprocess.CREATE_NEW_CONSOLE,timeout=20)
+        self.assertEqual(result.returncode,0,result.stderr)
+        self.assertEqual(result.stdout,'')
+
     def test_backend_nonzero_and_malformed_json_are_failures(self):
         c=self.core()
         with self.assertRaises(RuntimeError):c.run_json(['python','-c','raise SystemExit(3)'],Path('.'))

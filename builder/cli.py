@@ -1,7 +1,14 @@
 """One operation per invocation; newline-delimited JSON for the Windows UI."""
 from pathlib import Path
 import datetime, json, os, subprocess, sys, uuid
-from core import ROOT, execute, failure_result, no_links, operation_lock, run_text, redact, status
+from core import ROOT, execute, failure_result, no_links, operation_lock, run_text, redact, status, run_console_command
+
+def console_login(action,workspace):
+    workspace=no_links(workspace)
+    commands={'github-login':['gh','auth','login','--hostname','github.com','--git-protocol','https','--web'],
+              'cloudflare-login':['node',str(workspace/'licence-service/node_modules/wrangler/bin/wrangler.js'),'login']}
+    if action not in commands:raise ValueError('Unknown sign-in provider.')
+    return run_console_command(commands[action],workspace/'licence-service').returncode
 
 def main():
     sys.stdout.reconfigure(encoding='utf-8')
@@ -28,7 +35,7 @@ def main():
                 emit({'type':'progress','message':'Operation started.','log':str(logpath)})
                 action=request.get('action')
                 if action in ('github-login','cloudflare-login'):
-                    command=['gh','auth','login','--hostname','github.com','--git-protocol','https','--web'] if action=='github-login' else ['node',str(workspace/'licence-service/node_modules/wrangler/bin/wrangler.js'),'login']
+                    command=[sys.executable,str(Path(__file__).resolve()),'--console-login',action,str(workspace)]
                     emit({'type':'progress','message':'Complete sign-in in the opened console/browser. The app will wait for it to finish.'})
                     result=subprocess.run(command,cwd=workspace/'licence-service',creationflags=subprocess.CREATE_NEW_CONSOLE)
                     if result.returncode:raise RuntimeError('Sign-in did not complete. Refresh Status before retrying.')
@@ -55,4 +62,6 @@ def redact_json(value):
         return v
     return json.dumps(safe(value))
 
-if __name__=='__main__':raise SystemExit(main())
+if __name__=='__main__':
+    if len(sys.argv)==4 and sys.argv[1]=='--console-login':raise SystemExit(console_login(sys.argv[2],sys.argv[3]))
+    raise SystemExit(main())

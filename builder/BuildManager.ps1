@@ -114,7 +114,7 @@ $timer.Add_Tick({
                     }else{
                         Log ('FAILED: '+$event.error);$view.Stage.Text='Failed: '+$state.Action
                         if($state.NeedsRefresh){Log 'Refresh keys before retrying. The remote operation may already have applied.'}
-                        $script:startup.Clear()
+                        Update-BuilderStartupQueue $script:startup $state.Action $false
                     }
                     if($event.log){Log ('Log: '+$event.log)}
                     Sync-Controls

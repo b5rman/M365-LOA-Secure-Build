@@ -260,6 +260,12 @@ def create_package(workspace,source,request,emit):
     emit({'type':'progress','message':'Creating and validating the company ZIP online...'})
     return validate_package_result(workspace,run_json(cmd,workspace,timeout=None),archive,company,key_id)
 
+def run_console_command(command,cwd):
+    # Called inside a fresh console process. Explicit console handles prevent
+    # login prompts/text from inheriting the parent's JSON protocol pipes.
+    with open('CONIN$','r',encoding='utf-8') as input_stream, open('CONOUT$','w',encoding='utf-8') as output_stream:
+        return subprocess.run(command,cwd=cwd,stdin=input_stream,stdout=output_stream,stderr=output_stream)
+
 def status(workspace,source):
     rows=[{'item':name,'status':'Available' if shutil.which(name) else 'Missing'} for name in ['pwsh','git','python','node','dotnet','gh']]
     rows.extend([{'item':'LOA source','status':str(source)},{'item':'Secure workspace','status':str(workspace)}])
