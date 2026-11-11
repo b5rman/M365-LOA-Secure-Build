@@ -102,6 +102,8 @@ def main():
                 ('publication guard', [python,'scripts/check_repository.py']),
                 ('source syntax', [python,'scripts/check_syntax.py']),
                 ('release and runner tests', [python,'-B','-m','unittest','test_secure_release','test_release_licence','test_live_gate','test_checks','test_runner_refresh']),
+                ('Build Manager controller tests', [python,'-B','-m','unittest','test_builder']),
+                ('Build Manager UI tests', ['pwsh','-NoProfile','-STA','-File','builder/Test-Ui.ps1']),
                 ('launcher compile tests', [python,'-B','-m','unittest','test_launcher_compile']),
                 ('service tests', ['node','--test', *[p.relative_to(snapshot).as_posix() for p in sorted((snapshot/'licence-service/test').glob('*.test.mjs'))]]),
                 ('packaging tests', [python,'-B','-m','unittest','discover','-s','licence-service','-p','test_company_package.py']),

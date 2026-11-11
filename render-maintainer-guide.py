@@ -18,6 +18,7 @@ def render():
     standalone=block(issue,'Issue a standalone key instead',3)
     company=block(issue,'Send one company-specific ZIP',3)
     sections=[
+        ('manager','Build Manager','Use the local Build Manager',block(maintainer,'Local Build Manager')),
         ('build','Build release','Build a new Secure release','### Prepare the tested source\n\n'+old['prepare']+'\n\n### Find the commit SHA and build\n\n'+old['build']+'\n\n### What the release command does\n\n'+old['pipeline']),
         ('company','Company ZIP','Create one ZIP to send to a company',company+'\n\n### The reusable base release\n\n'+old['zip']),
         ('licences','Licence keys','Issue, renew, revoke, reactivate and delete keys','### Issue a standalone key\n\n'+standalone+'\n\n### Manage existing keys\n\n'+block(licence,'Manage existing keys')),

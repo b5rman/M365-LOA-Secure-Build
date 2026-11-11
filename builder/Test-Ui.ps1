@@ -1,0 +1,41 @@
+#Requires -Version 7.2
+$ErrorActionPreference='Stop'
+$module=Join-Path $PSScriptRoot 'Ui.psm1'
+if(-not (Test-Path -LiteralPath $module)){throw 'UI operation controller is not implemented'}
+Import-Module $module -Force
+function Assert($condition,$message){if(-not $condition){throw $message}}
+$folder=Join-Path ([IO.Path]::GetTempPath()) ('loa-ui-test-'+[guid]::NewGuid().ToString('N'))
+[IO.Directory]::CreateDirectory($folder) | Out-Null
+try {
+    $fake=Join-Path $folder 'fake controller.py'
+    @('import json, sys, time','request=json.loads(sys.stdin.readline())','print(json.dumps({"type":"progress","message":request.get("company","progress")}),flush=True)','time.sleep(.15)','if request["action"]=="Revoke":','    print(json.dumps({"type":"result","ok":False,"refreshKeys":True,"error":"uncertain"}),flush=True)','    sys.exit(1)','print(json.dumps({"type":"result","ok":True,"keys":[]}),flush=True)') | Set-Content -LiteralPath $fake -Encoding utf8
+    $state=New-BuilderState
+    Start-BuilderOperation $state @{action='Revoke';company='A & B $(whoami)'} $fake
+    $blocked=$false
+    try {Start-BuilderOperation $state @{action='Issue'} $fake}catch{$blocked=$true}
+    Assert $blocked 'A duplicate operation started while busy'
+    $messages=@()
+    while($state.Busy){$messages+=@(Read-BuilderOperation $state);Start-Sleep -Milliseconds 30}
+    Assert $state.NeedsRefresh 'Uncertain mutation did not require refresh'
+    Assert (-not $state.Result.ok) 'Failed mutation was displayed as success'
+    Assert ($messages.message -contains 'A & B $(whoami)') 'Request text was not passed as literal data'
+    $blocked=$false
+    try {Start-BuilderOperation $state @{action='Issue'} $fake}catch{$blocked=$true}
+    Assert $blocked 'Mutation allowed before refresh'
+    Start-BuilderOperation $state @{action='list'} $fake
+    while($state.Busy){Read-BuilderOperation $state | Out-Null;Start-Sleep -Milliseconds 30}
+    Assert (-not $state.NeedsRefresh) 'Successful refresh did not clear uncertainty'
+    "print('broken json')" | Set-Content -LiteralPath $fake -Encoding utf8
+    Start-BuilderOperation $state @{action='versions'} $fake
+    while($state.Busy){Read-BuilderOperation $state | Out-Null;Start-Sleep -Milliseconds 30}
+    Assert (-not $state.Result.ok) 'Malformed output was accepted as success'
+    $view=New-BuilderWindow
+    Assert ($view.Tabs.TabPages.Count -eq 3) 'Expected three working areas'
+    Assert ($view.Version.DropDownStyle -eq 'DropDownList') 'Version field accepts arbitrary source text'
+    Assert ($view.KeysGrid.ReadOnly) 'Key grid should be read-only'
+    $view.Form.Dispose()
+    Write-Output 'Build Manager UI tests passed: busy gate, safe arguments, uncertainty, refresh, malformed output and window construction.'
+} finally {
+    if(Test-Path -LiteralPath $fake){Remove-Item -LiteralPath $fake -Force}
+    [IO.Directory]::Delete($folder)
+}

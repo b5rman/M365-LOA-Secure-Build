@@ -1,0 +1,138 @@
+"""Behavioral tests for the maintainer controller; no production mutations."""
+import importlib.util, json, subprocess, tempfile, unittest
+from pathlib import Path
+from unittest.mock import patch
+
+class BuilderTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.path=Path(__file__).parent/'builder/core.py'
+
+    def core(self):
+        self.assertTrue(self.path.exists(), 'Build Manager controller is not implemented')
+        spec=importlib.util.spec_from_file_location('builder_core',self.path)
+        module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
+        return module
+
+    def test_release_point_is_not_later_unreleased_commit(self):
+        c=self.core()
+        with tempfile.TemporaryDirectory() as tmp:
+            p=Path(tmp)
+            def git(*args): return subprocess.check_output(['git','-C',tmp,*args],text=True).strip()
+            git('init','-q','-b','main');git('config','user.email','fixture@example.invalid');git('config','user.name','Fixture')
+            for version,subject in [('1.0.0','Release v1.0.0'),('1.0.1','Release v1.0.1'),('1.0.1','Unreleased changes')]:
+                (p/'CHANGELOG.md').write_text(f'Current: **v{version}**\n{subject}\n')
+                git('add','.');git('commit','-qm',subject)
+                if subject=='Release v1.0.1': expected=git('rev-parse','HEAD')
+            rows=c.release_points(p,'main')
+            self.assertEqual([r['version'] for r in rows],['1.0.1','1.0.0'])
+            self.assertEqual(rows[0]['commit'],expected)
+
+    def test_evidence_requires_exact_push_and_both_latest_successes(self):
+        c=self.core();sha='a'*40
+        runs=[dict(headSha=sha,event='push',headBranch='main',workflowName=n,status='completed',conclusion='success',createdAt='2026-01-01',url='https://github.com/example') for n in ['Pester Tests','PowerShell Static Analysis']]
+        self.assertEqual(c.evidence_status(runs,sha,'main'),'GitHub checks passed')
+        self.assertEqual(c.evidence_status(runs,'b'*40,'main'),'Not verified')
+        self.assertEqual(c.evidence_status([{**r,'event':'pull_request'} for r in runs],sha,'main'),'Not verified')
+        self.assertEqual(c.evidence_status(runs+[dict(runs[0],conclusion='failure',createdAt='2026-01-02')],sha,'main'),'Checks failed')
+        self.assertEqual(c.evidence_status(runs+[dict(runs[0],status='in_progress',createdAt='2026-01-02')],sha,'main'),'Checks running')
+        self.assertEqual(c.evidence_status(runs[:1],sha,'main'),'Not verified')
+
+    def test_arguments_preserve_company_as_data_and_never_interpolate_shell(self):
+        c=self.core();name='A & B $(whoami) "test"'
+        cmd=c.command_for(Path('C:/build space'),'Issue',{'company':name})
+        self.assertIn(name,cmd);self.assertNotIn('-Command',cmd)
+        self.assertIn('-File',cmd)
+        self.assertEqual(cmd[-2:],['-Name',name])
+
+    def test_expiry_requires_explicit_utc_and_delete_valid_id(self):
+        c=self.core();key='12345678-1234-1234-1234-123456789abc'
+        for value in ['2027-12-01','2027-12-01T00:00:00','garbage']:
+            with self.assertRaises(ValueError):c.command_for(Path('.'),'SetExpiry',{'id':key,'expiry':value})
+        self.assertEqual(c.command_for(Path('.'),'SetExpiry',{'id':key,'noExpiry':True})[-1],'-NoExpiry')
+        with self.assertRaises(ValueError):c.command_for(Path('.'),'Delete',{'id':'bad'})
+        self.assertEqual(c.command_for(Path('.'),'Delete',{'id':key})[-1],'-ConfirmDelete')
+
+    def test_redaction_and_allowlist_do_not_expose_secrets(self):
+        c=self.core();secret='loa_'+'a'*64;token='ghp_'+'x'*40
+        self.assertNotIn(secret,c.redact(secret+' '+token));self.assertNotIn(token,c.redact(token))
+        rows=c.key_rows([{'id':'12345678-1234-1234-1234-123456789abc','label':'Company','status':'active','expires_at':None,'key':secret,'keyFile':'secret.path'}])
+        self.assertNotIn(secret,json.dumps(rows));self.assertNotIn('keyFile',rows[0]);self.assertEqual(rows[0]['expiry'],'No expiry')
+
+    def test_company_receipt_is_bound_to_selected_archive_and_real_zip(self):
+        c=self.core()
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);out=root/'licence-service/private/company-packages/run';out.mkdir(parents=True)
+            archive=out/'company.zip';archive.write_bytes(b'fixture')
+            base=root/'base.zip';base.write_bytes(b'base')
+            row={'zip':str(archive),'zipSha256':c.digest(archive),'sourceZip':str(base),'sourceZipSha256':c.digest(base),'nativeLicenceCheck':'passed','files':7,'licenceId':'12345678-1234-1234-1234-123456789abc','company':'A'}
+            self.assertEqual(c.validate_package_result(root,row,base,'A',row['licenceId'])['zip'],str(archive))
+            with self.assertRaises(ValueError):c.validate_package_result(root,row,base,'Other',row['licenceId'])
+            archive.write_bytes(b'changed')
+            with self.assertRaises(ValueError):c.validate_package_result(root,row,base,'A',row['licenceId'])
+
+    def test_database_epoch_expiry_is_rendered_and_expired(self):
+        c=self.core();key='12345678-1234-1234-1234-123456789abc'
+        rows=c.key_rows([{'id':key,'label':'A','status':'active','expires_at':1}])
+        self.assertTrue(rows[0]['expired']);self.assertEqual(rows[0]['expiry'],'1970-01-01T00:00:01Z')
+
+    def test_reuse_requires_same_source_and_all_build_inputs(self):
+        c=self.core()
+        with tempfile.TemporaryDirectory() as tmp:
+            p=Path(tmp)/'releases/published/run/M365-LOA-Secure.zip';p.parent.mkdir(parents=True);p.touch()
+            class Reader:
+                def read_base(self,path):return {},{'source_commit':'a'*40,'version':'1.0.0','tool_sha256':'old'},''
+            with patch.object(c,'load_package_module',return_value=Reader()),patch.object(c,'current_tool_hash',return_value='new'):
+                self.assertIsNone(c.reusable_release(Path(tmp),'a'*40,'1.0.0'))
+            with patch.object(c,'load_package_module',return_value=Reader()),patch.object(c,'current_tool_hash',return_value='old'):
+                self.assertEqual(c.reusable_release(Path(tmp),'a'*40,'1.0.0'),p)
+                self.assertIsNone(c.reusable_release(Path(tmp),'b'*40,'1.0.0'))
+
+    def test_verified_source_receipt_is_not_accepted_for_another_revision(self):
+        c=self.core()
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);archive=root/'releases/published/run/M365-LOA-Secure.zip';archive.parent.mkdir(parents=True);archive.touch()
+            metadata={'source_commit':'a'*40,'version':'1.0.0','built_utc':'2026-01-01','verification':{'source_tests':{'Passed':10,'Failed':0,'Skipped':0,'Total':10}}}
+            class Reader:
+                def read_base(self,path):return {},metadata,''
+            rows=[{'commit':'b'*40,'version':'1.0.0','date':'2026-01-02','evidence':'Not verified'}]
+            with patch.object(c,'load_package_module',return_value=Reader()),patch.object(c,'version_at',return_value='1.0.0'),patch.object(c,'git',return_value=''):
+                result=c.add_verified_sources(rows,root,root,'main')
+                self.assertEqual(result[0]['evidence'],'Not verified')
+                self.assertEqual(result[1]['commit'],'a'*40)
+                self.assertEqual(result[1]['evidence'],'Source tests passed')
+            metadata['verification']['source_tests']['Failed']=1
+            with patch.object(c,'load_package_module',return_value=Reader()):
+                self.assertEqual(len(c.add_verified_sources(rows,root,root,'main')),1)
+
+    def test_package_workflow_passes_exact_archive_and_existing_key(self):
+        c=self.core();identifier='12345678-1234-1234-1234-123456789abc'
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);private=root/'licence-service/private';private.mkdir(parents=True)
+            (private/(identifier+'.key')).write_text('synthetic test fixture')
+            base=root/'chosen version.zip';base.write_bytes(b'base')
+            output=private/'company-packages/run/out.zip';output.parent.mkdir(parents=True);output.write_bytes(b'zip')
+            calls=[]
+            def provider(argv,cwd):
+                calls.append(argv)
+                if '-Action' in argv:return [{'id':identifier,'label':'A & B','status':'active','expires_at':None}]
+                return {'zip':str(output),'zipSha256':c.digest(output),'sourceZip':str(base),'sourceZipSha256':c.digest(base),'nativeLicenceCheck':'passed','files':7,'company':'A & B','licenceId':identifier}
+            class Reader:
+                def read_base(self,path):return {},{'source_commit':'a'*40,'version':'1.0.0'},''
+            with patch.object(c,'version_at',return_value='1.0.0'),patch.object(c,'run_json',side_effect=provider),patch.object(c,'reusable_release',return_value=base),patch.object(c,'load_package_module',return_value=Reader()):
+                result=c.create_package(root,root,{'company':'A & B','commit':'a'*40,'version':'1.0.0','id':identifier},lambda row:None)
+            self.assertEqual(result['zip'],str(output));self.assertEqual(len(calls),2)
+            self.assertEqual(calls[-1][-4:],['-ReleaseZip',str(base),'-LicenceId',identifier])
+
+    def test_backend_nonzero_and_malformed_json_are_failures(self):
+        c=self.core()
+        with self.assertRaises(RuntimeError):c.run_json(['python','-c','raise SystemExit(3)'],Path('.'))
+        with self.assertRaises(ValueError):c.run_json(['python','-c','print("not json")'],Path('.'))
+
+    def test_key_refresh_is_required_after_uncertain_mutation(self):
+        c=self.core()
+        result=c.failure_result('Revoke',RuntimeError('unknown'))
+        self.assertTrue(result['refreshKeys']);self.assertFalse(result['ok'])
+        self.assertFalse(c.failure_result('versions',RuntimeError())['refreshKeys'])
+
+if __name__=='__main__':unittest.main()
