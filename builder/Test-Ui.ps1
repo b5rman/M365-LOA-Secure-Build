@@ -47,6 +47,13 @@ try {
     $view.PackageKey.SelectedIndex=1
     Set-BuilderPackageKeys $view.PackageKey $keys 'Example'
     Assert ($view.PackageKey.SelectedItem.id -eq '2') 'Explicit key selection was lost on refresh'
+    Set-BuilderPackageKeys $view.PackageKey @($keys[0]) 'Example'
+    $view.PackageKey.SelectedIndex=1
+    Set-BuilderPackageKeys $view.PackageKey @($keys[0]) 'Example'
+    Assert $view.PackageKey.SelectedItem.newKey 'Refresh replaced a deliberate new-key choice with an existing key'
+    $other=@{id='3';company='Other';status='active';expired=$false;expiry='No expiry'}
+    Set-BuilderPackageKeys $view.PackageKey @($other) 'Other'
+    Assert ($view.PackageKey.SelectedItem.id -eq '3') 'New-key choice leaked to a different company'
     $view.Form.Dispose()
     Write-Output 'Build Manager UI tests passed: busy gate, safe arguments, uncertainty, refresh, malformed output and window construction.'
 } finally {

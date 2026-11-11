@@ -49,11 +49,12 @@ function Set-BuilderPackageKeys($Combo,$Keys,[string]$Company) {
     # A single eligible key was an automatic default, not an explicit choice.
     $priorEligible=@($Combo.Items | Where-Object { -not $_.newKey }).Count
     $previous=if($priorEligible -gt 1){$Combo.SelectedItem.id}else{$null}
+    $keepNew=$priorEligible -gt 0 -and $Combo.SelectedItem.newKey -and $Combo.SelectedItem.company -ieq $Company.Trim()
     $Combo.Items.Clear()
     $eligible=@($Keys | Where-Object { $_.company -ieq $Company.Trim() -and $_.status -eq 'active' -and -not $_.expired })
     foreach($key in $eligible){[void]$Combo.Items.Add([pscustomobject]@{id=$key.id;newKey=$false;display=('Reuse key '+$key.id+' | '+$key.expiry)})}
-    [void]$Combo.Items.Add([pscustomobject]@{id=$null;newKey=$true;display='Create a new key for this company'})
-    $Combo.SelectedIndex=if($eligible.Count -le 1){0}else{-1}
+    [void]$Combo.Items.Add([pscustomobject]@{id=$null;newKey=$true;company=$Company.Trim();display='Create a new key for this company'})
+    $Combo.SelectedIndex=if($keepNew){$Combo.Items.Count-1}elseif($eligible.Count -le 1){0}else{-1}
     for($i=0;$i -lt $Combo.Items.Count;$i++){if($previous -and $Combo.Items[$i].id -eq $previous){$Combo.SelectedIndex=$i;break}}
 }
 function Update-BuilderStartupQueue($Queue,[string]$Action,[bool]$Succeeded) {
