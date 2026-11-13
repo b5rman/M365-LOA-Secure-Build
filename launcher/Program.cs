@@ -307,8 +307,15 @@ internal static class Program
         start.ArgumentList.Add("$ErrorActionPreference='Stop'; Write-Host ('PowerShell: ' + $PSVersionTable.PSVersion); " +
             "$required=@('Microsoft.Graph.Authentication','Microsoft.Graph.Users','Microsoft.Graph.Reports','Microsoft.Graph.Identity.DirectoryManagement','ImportExcel'); " +
             "$missing=@($required | Where-Object { -not (Get-Module -ListAvailable -Name $_) }); " +
-            "if ($missing.Count) { Write-Host ('Missing required modules: ' + ($missing -join ', ')); exit 1 }; " +
-            "Write-Host 'Required modules: OK'; if (-not (Get-Module -ListAvailable ExchangeOnlineManagement)) { Write-Warning 'ExchangeOnlineManagement is missing; Exchange/compliance collection will be unavailable.' }; " +
+            "if ($missing.Count) { Write-Host ('Missing required modules: ' + ($missing -join ', ')); " +
+            "Write-Host 'Run these commands in PowerShell 7 to install them for your Windows user:'; " +
+            "foreach ($module in $missing) { Write-Host ('    Install-Module ' + $module + ' -Scope CurrentUser') }; " +
+            "Write-Host 'Then rerun the same launcher path with --check.'; exit 1 }; " +
+            "Write-Host 'Required modules: OK'; if (-not (Get-Module -ListAvailable ExchangeOnlineManagement)) { " +
+            "Write-Warning 'ExchangeOnlineManagement is missing; Exchange/compliance collection will be unavailable.'; " +
+            "Write-Host 'To enable Exchange/compliance collection, run this command in PowerShell 7:'; " +
+            "Write-Host '    Install-Module ExchangeOnlineManagement -RequiredVersion 3.7.2 -Scope CurrentUser'; " +
+            "Write-Host 'Then rerun the same launcher path with --check.' }; " +
             "Write-Host 'No tenant connection was made.'; exit 0");
         using Process check = Process.Start(start) ?? throw new IOException("Cannot check PowerShell prerequisites.");
         check.WaitForExit();
