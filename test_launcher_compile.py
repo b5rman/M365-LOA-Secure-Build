@@ -45,12 +45,15 @@ class PrerequisiteGuidanceTests(unittest.TestCase):
         self.assertIn('Install-Module Microsoft.Graph.Reports -Scope CurrentUser', result.stdout)
         self.assertIn('Install-Module ImportExcel -Scope CurrentUser', result.stdout)
         self.assertNotIn('Install-Module Microsoft.Graph.Users', result.stdout)
-        self.assertIn('M365-LOA.exe --check', result.stdout)
+        self.assertIn('same launcher path with --check', result.stdout)
+        self.assertNotIn(r'.\M365-LOA.exe --check', result.stdout)
 
     def test_optional_exchange_module_shows_install_command_without_failing(self):
         result = self.run_check(['ExchangeOnlineManagement'])
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn('Install-Module ExchangeOnlineManagement -RequiredVersion 3.7.2 -Scope CurrentUser', result.stdout)
+        self.assertIn('same launcher path with --check', result.stdout)
+        self.assertNotIn(r'.\M365-LOA.exe --check', result.stdout)
         self.assertIn('No tenant connection was made.', result.stdout)
 
     def test_installed_modules_need_no_installation_guidance(self):

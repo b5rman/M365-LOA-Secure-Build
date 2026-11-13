@@ -310,12 +310,12 @@ internal static class Program
             "if ($missing.Count) { Write-Host ('Missing required modules: ' + ($missing -join ', ')); " +
             "Write-Host 'Run these commands in PowerShell 7 to install them for your Windows user:'; " +
             "foreach ($module in $missing) { Write-Host ('    Install-Module ' + $module + ' -Scope CurrentUser') }; " +
-            "Write-Host 'Then run: .\\M365-LOA.exe --check'; exit 1 }; " +
+            "Write-Host 'Then rerun the same launcher path with --check.'; exit 1 }; " +
             "Write-Host 'Required modules: OK'; if (-not (Get-Module -ListAvailable ExchangeOnlineManagement)) { " +
             "Write-Warning 'ExchangeOnlineManagement is missing; Exchange/compliance collection will be unavailable.'; " +
             "Write-Host 'To enable Exchange/compliance collection, run this command in PowerShell 7:'; " +
             "Write-Host '    Install-Module ExchangeOnlineManagement -RequiredVersion 3.7.2 -Scope CurrentUser'; " +
-            "Write-Host 'Then run: .\\M365-LOA.exe --check' }; " +
+            "Write-Host 'Then rerun the same launcher path with --check.' }; " +
             "Write-Host 'No tenant connection was made.'; exit 0");
         using Process check = Process.Start(start) ?? throw new IOException("Cannot check PowerShell prerequisites.");
         check.WaitForExit();
