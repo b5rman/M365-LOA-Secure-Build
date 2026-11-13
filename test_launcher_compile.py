@@ -50,7 +50,7 @@ class PrerequisiteGuidanceTests(unittest.TestCase):
     def test_optional_exchange_module_shows_install_command_without_failing(self):
         result = self.run_check(['ExchangeOnlineManagement'])
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn('Install-Module ExchangeOnlineManagement -Scope CurrentUser', result.stdout)
+        self.assertIn('Install-Module ExchangeOnlineManagement -RequiredVersion 3.7.2 -Scope CurrentUser', result.stdout)
         self.assertIn('No tenant connection was made.', result.stdout)
 
     def test_installed_modules_need_no_installation_guidance(self):

@@ -314,7 +314,7 @@ internal static class Program
             "Write-Host 'Required modules: OK'; if (-not (Get-Module -ListAvailable ExchangeOnlineManagement)) { " +
             "Write-Warning 'ExchangeOnlineManagement is missing; Exchange/compliance collection will be unavailable.'; " +
             "Write-Host 'To enable Exchange/compliance collection, run this command in PowerShell 7:'; " +
-            "Write-Host '    Install-Module ExchangeOnlineManagement -Scope CurrentUser'; " +
+            "Write-Host '    Install-Module ExchangeOnlineManagement -RequiredVersion 3.7.2 -Scope CurrentUser'; " +
             "Write-Host 'Then run: .\\M365-LOA.exe --check' }; " +
             "Write-Host 'No tenant connection was made.'; exit 0");
         using Process check = Process.Start(start) ?? throw new IOException("Cannot check PowerShell prerequisites.");
