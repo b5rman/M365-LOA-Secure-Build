@@ -48,6 +48,9 @@ for helper in Path(r'D:\M365-LOA-v2\tests').glob('*.psm1'):
 shutil.copy2(Path(r'D:\M365-LOA-v2\tools\Measure-AssessmentText.ps1'),reference/'tools/Measure-AssessmentText.ps1')
 if (ROOT/'source-runtime-contract.json').is_file():
     contract=json.loads((ROOT/'source-runtime-contract.json').read_text(encoding='utf-8-sig'))
+    for name in contract['memoryTestFiles']:
+        target=reference/name;target.parent.mkdir(parents=True,exist_ok=True)
+        shutil.copyfile(ROOT.parent/'source'/name,target)
     export_runtime(ROOT.parent/'source',tests,ROOT/'export-runtime.ps1',ROOT/'source-runtime-contract.json','MemoryTests',set(contract['memoryTestFiles']))
     print('Prepared source-owned memory verification tests and isolated report checks')
     raise SystemExit(0)

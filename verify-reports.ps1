@@ -29,7 +29,8 @@ function Read-Block([string]$Start, [string]$End) {
     return $entryText.Substring($from, $to - $from).Replace('$PSScriptRoot', '$PackageRoot')
 }
 $setupBlock = [scriptblock]::Create((Read-Block '# Distribution output setup:' '# End distribution output setup.'))
-$xlsxBlock = [scriptblock]::Create((Read-Block '# XLSX workbook' '# Customer deliverables.'))
+$xlsxEnd = if ($entryText.Contains('# End XLSX workbook.')) { '# End XLSX workbook.' } else { '# Customer deliverables.' }
+$xlsxBlock = [scriptblock]::Create((Read-Block '# XLSX workbook' $xlsxEnd))
 $reportsBlock = [scriptblock]::Create((Read-Block '# Customer deliverables.' '# End customer deliverables.'))
 
 $rows = foreach ($number in 1..3) {
