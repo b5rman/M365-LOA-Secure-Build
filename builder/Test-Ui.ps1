@@ -34,6 +34,18 @@ try {
     Start-BuilderOperation $state @{action='versions'} $fake
     while($state.Busy){Read-BuilderOperation $state | Out-Null;Start-Sleep -Milliseconds 30}
     Assert (-not $state.Result.ok) 'Malformed output was accepted as success'
+    @('import json, sys','request=json.loads(sys.stdin.readline())','row={"type":"result","ok":False,"error":"build failed"}','mode=request.get("company")','if mode=="before-package": row["refreshKeys"]=False','elif mode=="invalid-flag": row["refreshKeys"]="false"','elif mode=="invalid-protocol":','    row["refreshKeys"]=False','    print("broken json")','print(json.dumps(row))','sys.exit(1)') | Set-Content -LiteralPath $fake -Encoding utf8
+    foreach($mode in @('before-package','unknown','invalid-flag','invalid-protocol')){
+        $packageState=New-BuilderState
+        Start-BuilderOperation $packageState @{action='package';company=$mode} $fake
+        while($packageState.Busy){Read-BuilderOperation $packageState | Out-Null;Start-Sleep -Milliseconds 30}
+        Assert (-not $packageState.Result.ok) 'Failed package displayed as success'
+        if($mode -eq 'before-package'){
+            Assert (-not $packageState.NeedsRefresh) 'Known build-only failure incorrectly requires key refresh'
+        }else{
+            Assert $packageState.NeedsRefresh ('Uncertain package failure must require refresh: '+$mode)
+        }
+    }
     $view=New-BuilderWindow
     Assert ($view.Tabs.TabPages.Count -eq 3) 'Expected three working areas'
     Assert ($view.Version.DropDownStyle -eq 'DropDownList') 'Version field accepts arbitrary source text'

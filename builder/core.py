@@ -135,7 +135,7 @@ def discover_versions(source,refresh=False,emit=lambda row:None,workspace=None):
     return {'versions':rows,'warning':warning,'checkedAt':dt.datetime.now(dt.timezone.utc).isoformat(),'branch':branch}
 
 def company_name(value):
-    if not isinstance(value,str) or not value.strip() or len(value)>200 or any(ord(c)<32 or ord(c)==127 for c in value):raise ValueError('Enter a company name of 1–200 characters without control characters.')
+    if not isinstance(value,str) or not value.strip() or len(value)>200 or any(ord(c)<32 or ord(c)==127 for c in value):raise ValueError('Enter a company name of 1-200 characters without control characters.')
     return value.strip()
 
 def licence_id(value):
@@ -176,8 +176,13 @@ def key_rows(rows):
         result.append({'id':identifier,'company':redact(r.get('label','')),'status':r.get('status','unknown'),'expiry':expires or 'No expiry','expired':expired})
     return result
 
+class ReleaseBuildError(RuntimeError):
+    """The build stopped before the company-packaging command could mutate keys."""
+
+
 def failure_result(action,error):
-    return {'type':'result','ok':False,'error':redact(str(error)) or 'Operation failed.','refreshKeys':action in MUTATIONS}
+    before_package=action=='package' and isinstance(error,ReleaseBuildError)
+    return {'type':'result','ok':False,'error':redact(str(error)) or 'Operation failed.','refreshKeys':action in MUTATIONS and not before_package}
 
 def validate_package_result(workspace,row,base,company,key_id=None):
     target=no_links(row['zip']);boundary=Path(workspace).resolve()/'licence-service/private/company-packages'
@@ -226,7 +231,11 @@ def run_build(workspace,source,commit,emit):
         if row.get('source_commit')==commit:receipts.append((path,row))
     if code or len(receipts)!=1 or receipts[0][1].get('status')!='complete':
         detail=' Inspect the new run under '+str(runs)+'.'
-        raise RuntimeError('Secure release build failed; no company ZIP was created.'+detail)
+        if len(receipts)==1:
+            path,row=receipts[0]
+            reason=redact(row.get('error','')).strip()
+            detail=(' '+reason if reason else '')+'\nSee build result: '+str(path)+'.'
+        raise ReleaseBuildError('Secure release build failed; no company ZIP was created.'+detail)
     archive=no_links(receipts[0][1]['zip'])
     if not archive.resolve().is_relative_to((root/'published').resolve()) or digest(archive)!=receipts[0][1].get('zip_sha256'):raise ValueError('Built release receipt does not match output.')
     return archive

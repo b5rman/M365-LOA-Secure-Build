@@ -165,6 +165,18 @@ class ReleaseTests(unittest.TestCase):
         (source/'data/NewDependency.json').write_text('{}')
         with self.assertRaises(release.ReleaseError): runtime_files(source)
 
+    def test_reviewed_standalone_probes_do_not_block_or_enter_runtime(self):
+        from release_support import runtime_files
+        source=self.runtime()
+        probes={'tools/Invoke-GovernanceProbe.ps1','tools/Invoke-MamPolicyProbe.ps1'}
+        for name in probes:(source/name).write_text('standalone developer probe')
+        files=runtime_files(source)
+        self.assertIn('Invoke-M365LOA.ps1',files)
+        self.assertTrue(probes.isdisjoint(files),'Standalone probes were shipped in the audit runtime')
+        (source/'tools/UnreviewedProbe.ps1').write_text('unreviewed dependency')
+        with self.assertRaisesRegex(release.ReleaseError,'UnreviewedProbe'):
+            runtime_files(source)
+
     def test_new_helper_dependency_outside_runtime_directories_rejected(self):
         from release_support import runtime_files
         source=self.runtime()
