@@ -105,7 +105,7 @@ def snapshot_contract(source):
 def git_bytes(source,*args):
     env=os.environ.copy()
     for key in ('GIT_DIR','GIT_WORK_TREE','GIT_INDEX_FILE','GIT_COMMON_DIR'):env.pop(key,None)
-    result=subprocess.run(['git','-C',str(source),*args],capture_output=True,timeout=60,env=env,creationflags=subprocess.CREATE_NO_WINDOW if os.name=='nt' else 0)
+    result=subprocess.run(['git','--no-replace-objects','-C',str(source),*args],capture_output=True,timeout=60,env=env,creationflags=subprocess.CREATE_NO_WINDOW if os.name=='nt' else 0)
     if result.returncode:raise ValueError('Could not read selected source revision from Git')
     if len(result.stdout)>16*1024*1024:raise ValueError('Source metadata exceeds supported size')
     return result.stdout

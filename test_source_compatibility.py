@@ -86,6 +86,20 @@ class ContractTests(unittest.TestCase):
         self.assertIn('Classes',bad['reason'])
         with self.assertRaises(ValueError):contract.check_revision(self.root,'HEAD',Path(__file__).parent)
 
+    def test_git_replace_cannot_change_selected_commit_compatibility(self):
+        valid=self.commit()
+        (self.root/contract.MANIFEST).unlink()
+        self.git('add','-u');self.git('commit','-qm','without contract')
+        invalid=self.git('rev-parse','HEAD')
+        for selected,replacement,expected in [(invalid,valid,False),(valid,invalid,True)]:
+            with self.subTest(selected=selected,expected=expected):
+                self.git('replace',selected,replacement)
+                try:
+                    result=contract.check_revision(self.root,selected,Path(__file__).parent)
+                    self.assertIs(result['compatible'],expected)
+                    self.assertEqual(result['source_commit'],selected)
+                finally:self.git('replace','-d',selected)
+
     def test_tree_object_cannot_be_used_as_a_tested_commit(self):
         self.commit()
         tree=self.git('rev-parse','HEAD^{tree}')
