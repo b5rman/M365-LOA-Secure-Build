@@ -197,7 +197,7 @@ class BuilderTests(unittest.TestCase):
                 try:c.run_build(root,root,commit,lambda row:None)
                 except RuntimeError as error:result=c.failure_result('package',error)
                 else:self.fail('Failed release was accepted')
-            self.assertIn(reason,result['error'])
+            self.assertIn(reason+'\nSee build result:',result['error'])
             self.assertIn(str(receipt),result['error'])
             self.assertFalse(result['refreshKeys'],'Build-only failure incorrectly implies key mutation')
 

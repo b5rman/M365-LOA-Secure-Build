@@ -135,7 +135,7 @@ def discover_versions(source,refresh=False,emit=lambda row:None,workspace=None):
     return {'versions':rows,'warning':warning,'checkedAt':dt.datetime.now(dt.timezone.utc).isoformat(),'branch':branch}
 
 def company_name(value):
-    if not isinstance(value,str) or not value.strip() or len(value)>200 or any(ord(c)<32 or ord(c)==127 for c in value):raise ValueError('Enter a company name of 1–200 characters without control characters.')
+    if not isinstance(value,str) or not value.strip() or len(value)>200 or any(ord(c)<32 or ord(c)==127 for c in value):raise ValueError('Enter a company name of 1â€“200 characters without control characters.')
     return value.strip()
 
 def licence_id(value):
@@ -234,7 +234,7 @@ def run_build(workspace,source,commit,emit):
         if len(receipts)==1:
             path,row=receipts[0]
             reason=redact(row.get('error','')).strip()
-            detail=(' '+reason if reason else '')+' See build result: '+str(path)+'.'
+            detail=(' '+reason if reason else '')+'\nSee build result: '+str(path)+'.'
         raise ReleaseBuildError('Secure release build failed; no company ZIP was created.'+detail)
     archive=no_links(receipts[0][1]['zip'])
     if not archive.resolve().is_relative_to((root/'published').resolve()) or digest(archive)!=receipts[0][1].get('zip_sha256'):raise ValueError('Built release receipt does not match output.')
