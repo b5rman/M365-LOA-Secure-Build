@@ -144,3 +144,11 @@
 !/test_builder.py
 !/docs/superpowers/specs/2026-11-11-local-build-manager-design.md
 !/docs/superpowers/plans/2026-11-11-local-build-manager.md
+
+# Versioned upstream runtime contract and regression tests.
+!/source_compatibility.py
+!/runtime_export.py
+!/test_source_compatibility.py
+!/release-assets/legacy-contracts.json
+!/docs/superpowers/specs/2026-11-15-runtime-packaging-contract.md
+!/docs/superpowers/plans/2026-11-15-runtime-packaging-contract.md

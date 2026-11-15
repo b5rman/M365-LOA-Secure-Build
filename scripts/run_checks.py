@@ -101,7 +101,7 @@ def main():
                 ('publication guard self-tests', [python,'scripts/check_repository.py','--self-test']),
                 ('publication guard', [python,'scripts/check_repository.py']),
                 ('source syntax', [python,'scripts/check_syntax.py']),
-                ('release and runner tests', [python,'-B','-m','unittest','test_secure_release','test_release_licence','test_live_gate','test_checks','test_runner_refresh']),
+                ('release and runner tests', [python,'-B','-m','unittest','test_secure_release','test_source_compatibility','test_release_licence','test_live_gate','test_checks','test_runner_refresh']),
                 ('Build Manager controller tests', [python,'-B','-m','unittest','test_builder']),
                 ('Build Manager UI tests', ['pwsh','-NoProfile','-STA','-File','builder/Test-Ui.ps1']),
                 ('launcher compile tests', [python,'-B','-m','unittest','test_launcher_compile']),

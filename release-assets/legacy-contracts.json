@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "commits": {
+    "db08301fd3fd128f9abbf6debb490a75103bea26": {
+      "version": "0.9.235",
+      "nodeTestDependencies": {
+        "docx": "9.6.1"
+      }
+    },
+    "bc5b2980f915bbcaacc491a960941e8610e2f958": {
+      "version": "0.9.233",
+      "nodeTestDependencies": {
+        "docx": "9.6.1"
+      }
+    }
+  }
+}

@@ -116,7 +116,7 @@ def run_step(name,command,cwd,logs,env=None,timeout=1800):
     return result
 
 def run_release(args):
-    from release_support import prepare_build, validate_suite, validate_native_release, source_suite_command
+    from release_support import prepare_build, validate_suite, validate_native_release, source_suite_command, validate_node_dependencies
     tool=Path(__file__).resolve().parent
     repo=Path(args.source_repo).resolve(); commit=resolve_commit(repo,args.source_ref)
     root=Path(args.release_root or tool/'releases').absolute(); validate_release_root(root,repo)
@@ -126,6 +126,11 @@ def run_release(args):
     state={'run_id':run_id,'source_commit':commit,'status':'running','steps':[]}
     write_json(run/'result.json',state)
     try:
+        from source_compatibility import check_revision
+        compatibility=check_revision(repo,commit,tool)
+        state['compatibility']=compatibility
+        if not compatibility['compatible']:raise ReleaseError(compatibility['reason'])
+        print('[compatibility] passed: '+compatibility['contract'],flush=True)
         clone_source(repo,commit,checkout)
         declared=re.search(r'Current:\s*\*\*v(\d+\.\d+\.\d+)\*\*',(checkout/'CHANGELOG.md').read_text(encoding='utf-8-sig'))
         version=validate_version(args.version or (declared.group(1) if declared else ''))
@@ -135,6 +140,8 @@ def run_release(args):
         # Prerequisites checked before long verification, using only selected-source pins.
         state['steps'].append(run_step('prerequisites',command['preflight'],run,logs))
         configuration=prepare_build(tool,checkout,build,version,commit)
+        state['steps'].append(run_step('source-node-dependencies',command['node_setup'],checkout,logs))
+        state['source_node_dependencies']=validate_node_dependencies(checkout,command['node_dependencies'])
         state['steps'].append(run_step('source-tests',command['suite'],checkout,logs))
         source_result=validate_suite(run/'source-tests/suite-result.json',len(list((checkout/'tests').rglob('*.Tests.ps1'))))
         if source_result.get('Receipt',{}).get('Commit')!=commit or git(checkout,'diff','HEAD','--'):
@@ -159,6 +166,7 @@ def run_release(args):
         verification=validate_native_release(build,version)
         provenance={'product':'M365-LOA Secure','version':version,'source_commit':commit,'built_utc':datetime.datetime.now(datetime.timezone.utc).isoformat(),
                     'tool_sha256':configuration['tool_sha256'],'scenario_count':configuration['scenario_count'],
+                    'runtime_contract':configuration['runtime_contract'],
                     'licensing':configuration['licensing'],
                     'verification':{'source_tests':{k:source_result[k] for k in ['Passed','Failed','Skipped','Total']},**verification}}
         candidate=run/'candidate'; public=candidate/'M365-LOA-Secure'; public.mkdir(parents=True)

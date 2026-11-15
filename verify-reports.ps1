@@ -1,6 +1,7 @@
 using module .\runtime-source\modules\Classes.psm1
 param([string]$PackageRoot = (Join-Path $PSScriptRoot 'runtime-source'))
 $ErrorActionPreference = 'Stop'
+$env:LOA_OUTPUT_PROFILE = 'Secure'
 $verificationRoot = Join-Path $PSScriptRoot ('verification-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
 $null = New-Item -ItemType Directory -Path $verificationRoot
 $parsed = 0
@@ -28,7 +29,8 @@ function Read-Block([string]$Start, [string]$End) {
     return $entryText.Substring($from, $to - $from).Replace('$PSScriptRoot', '$PackageRoot')
 }
 $setupBlock = [scriptblock]::Create((Read-Block '# Distribution output setup:' '# End distribution output setup.'))
-$xlsxBlock = [scriptblock]::Create((Read-Block '# XLSX workbook' '# Customer deliverables.'))
+$xlsxEnd = if ($entryText.Contains('# End XLSX workbook.')) { '# End XLSX workbook.' } else { '# Customer deliverables.' }
+$xlsxBlock = [scriptblock]::Create((Read-Block '# XLSX workbook' $xlsxEnd))
 $reportsBlock = [scriptblock]::Create((Read-Block '# Customer deliverables.' '# End customer deliverables.'))
 
 $rows = foreach ($number in 1..3) {
@@ -134,9 +136,21 @@ if ($failed.Errors.Count -ne 1 -or @(Get-ChildItem -LiteralPath $failed.Delivera
 # Preflight is executed without any tenant authentication. Hide ImportExcel to prove it fails early.
 $preflightError = $null
 try {
-    & {
-        function Get-Module { param([switch]$ListAvailable, $Name) return $null }
-        . $setupBlock
+    $contextCommand = Get-Command New-LoaSecureOutputContext -ErrorAction SilentlyContinue
+    if ($contextCommand) {
+        # The source-owned preflight executes in its module session state.
+        & $contextCommand.Module {
+            param($SourceRoot, $Destination)
+            function script:Get-Module { param([switch]$ListAvailable, $Name) return $null }
+            try { New-LoaSecureOutputContext -OutputFolder $Destination -ScriptRoot $SourceRoot }
+            finally { Remove-Item Function:\script:Get-Module }
+        } $PackageRoot (Join-Path $verificationRoot 'missing-module')
+    } else {
+        & {
+            $OutputFolder = Join-Path $verificationRoot 'missing-module'
+            function Get-Module { param([switch]$ListAvailable, $Name) return $null }
+            . $setupBlock
+        }
     }
 } catch { $preflightError = $_.Exception.Message }
 if ($preflightError -notlike 'ImportExcel is required*') { throw "Missing-module preflight failed: $preflightError" }

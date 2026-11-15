@@ -3,13 +3,22 @@ from pathlib import Path
 import ast, hashlib, io, json, os, re, shutil, struct, subprocess, sys, xml.etree.ElementTree as ET, zipfile
 from secure_release import ReleaseError, git, read_json, write_json, sha, reject_links
 from release_licence import apply_licence_contract, INPUTS as LICENCE_INPUTS
+from source_compatibility import MANIFEST, EXPORTER, snapshot_contract, legacy_contract
+from runtime_export import export_runtime
 
 DATA = {'data/LOA_RulePack_M365.json','data/M365SkuData.json','data/M365SkuPricing.csv','remediation/RemediationActions.json'}
 FIXED = {'Invoke-M365LOA.ps1','tools/Invoke-AuditLogProbe.ps1','postprocess/M365-Heatmap.ps1','postprocess/M365-SummaryXLS.ps1','postprocess/M365-RemediationPlan.ps1'} | DATA
 TOOLING = ['launcher/Program.cs','launcher/Launcher.csproj','bootstrap.ps1','memory-loader.ps1','build.ps1','pack.py',
- 'prepare-memory.py','prepare-verification.py','test-memory-load.ps1','verify-memory-scenarios.ps1','verify-reports.ps1',
+ 'prepare-memory.py','runtime_export.py','source_compatibility.py','prepare-verification.py','test-memory-load.ps1','verify-memory-scenarios.ps1','verify-reports.ps1',
  'test_launcher.py','console-session-helper.py','cancel-check/TestCancellation.cs','cancel-check/TestCancellation.csproj',
  'measure-report-run.py','render-instructions.py','instructions-template.html','instructions-fonts.css','COLLEAGUE-README.md','verify-licence-gate.py']
+
+def tool_input_hash(tool):
+    names=TOOLING+['secure_release.py','release_support.py','release-assets/legacy-contracts.json',
+        'release-assets/secure-source.patch','release-assets/source-layout.json','release-assets/launcher-unicode-test.py',
+        'release-assets/compare-report-results.ps1']+LICENCE_INPUTS
+    for name in names:reject_links(Path(tool)/name)
+    return hashlib.sha256(''.join(sha(Path(tool)/n) for n in names).encode()).hexdigest()
 
 def replace(path,old,new,count=1):
     content=path.read_text(encoding='utf-8-sig')
@@ -25,12 +34,19 @@ def apply_unicode_contract(build,tool,include_test=True):
         replace(build/'test_launcher.py',marker,(tool/'release-assets/launcher-unicode-test.py').read_text(encoding='utf-8')+'\n'+marker)
 
 def source_suite_command(source,output,build):
-    workflow=(source/'.github/workflows/pester.yml').read_text(encoding='utf-8-sig')
-    match=re.search(r'\$pins\s*=\s*\[ordered\]@\{(.*?)\n\s*\}',workflow,re.S)
-    if not match: raise ReleaseError('Selected source CI module pin contract is unsupported')
-    pins=dict(re.findall(r"'([A-Za-z0-9.]+)'\s*=\s*'(\d+\.\d+\.\d+)'",match.group(1)))
-    if set(pins)!={'Pester','Microsoft.Graph.Authentication','Microsoft.Graph.Identity.DirectoryManagement','ImportExcel'}:
-        raise ReleaseError('Selected source requires a module-pin contract update')
+    if (source/MANIFEST).is_file():
+        manifest=snapshot_contract(source)['manifest']
+        pins=manifest['testModules'];node_dependencies=manifest['nodeTestDependencies']
+    else:
+        revision=git(source,'rev-parse','HEAD')
+        legacy_contract(Path(__file__).parent,revision)
+        node_dependencies=read_json(Path(__file__).parent/'release-assets/legacy-contracts.json')['commits'][revision]['nodeTestDependencies']
+        workflow=(source/'.github/workflows/pester.yml').read_text(encoding='utf-8-sig')
+        match=re.search(r'\$pins\s*=\s*\[ordered\]@\{(.*?)\n\s*\}',workflow,re.S)
+        if not match: raise ReleaseError('Selected source CI module pin contract is unsupported')
+        pins=dict(re.findall(r"'([A-Za-z0-9.]+)'\s*=\s*'(\d+\.\d+\.\d+)'",match.group(1)))
+        if set(pins)!={'Pester','Microsoft.Graph.Authentication','Microsoft.Graph.Identity.DirectoryManagement','ImportExcel'}:
+            raise ReleaseError('Selected source requires a module-pin contract update')
     checks=["$ErrorActionPreference='Stop'", "foreach($tool in @('git','dotnet','node','python')){Get-Command $tool -ErrorAction Stop | Out-Null}"]
     checks += [f"Import-Module '{name}' -RequiredVersion '{version}' -ErrorAction Stop -DisableNameChecking" for name,version in pins.items()]
     checks += [f"if(@(Get-Module -ListAvailable ImportExcel | Where-Object Version -gt ([version]'{pins['ImportExcel']}')).Count){{throw 'A newer ImportExcel would override the selected CI pin'}}", "Write-Host 'Selected-source test prerequisites: OK'"]
@@ -41,7 +57,22 @@ def source_suite_command(source,output,build):
     # Parameters carry paths as data; generated code contains only validated module names/versions.
     runner.write_text("param($Source,$Output)\n$ErrorActionPreference='Stop'\n"+
         f"& (Join-Path $Source 'tools/Invoke-LoaSuite.ps1') -Shards 3 -PesterVersion '{pins['Pester']}' -PinnedModule @({literals}) -OutputDirectory $Output\nexit $LASTEXITCODE\n",encoding='utf-8')
-    return {'preflight':['pwsh','-NoProfile','-File',str(script)],'suite':['pwsh','-NoProfile','-File',str(runner),str(source),str(output)]}
+    node_setup=output.parent/'install-source-node-deps.ps1'
+    node_setup.write_text("param([string]$Source,[ValidatePattern('^[0-9]+\\.[0-9]+\\.[0-9]+$')][string]$DocxVersion)\n$ErrorActionPreference='Stop'\n& npm install --prefix $Source --no-save --package-lock=false --ignore-scripts --no-audit --no-fund ('docx@'+$DocxVersion)\nif($LASTEXITCODE -ne 0){throw 'Source Node dependency installation failed'}\n",encoding='utf-8')
+    return {'preflight':['pwsh','-NoProfile','-File',str(script)],
+            'node_setup':['pwsh','-NoProfile','-File',str(node_setup),str(source),node_dependencies['docx']],
+            'node_dependencies':node_dependencies,
+            'suite':['pwsh','-NoProfile','-File',str(runner),str(source),str(output)]}
+
+
+def validate_node_dependencies(source,expected):
+    for name,version in expected.items():
+        package=source/'node_modules'/name/'package.json';reject_links(package)
+        if read_json(package).get('version')!=version:raise ReleaseError('Source Node dependency version mismatch: '+name)
+    probe=subprocess.run(['node','-e',"require(require.resolve('docx',{paths:[process.argv[1]]}));",str(source)],cwd=source,capture_output=True,text=True,timeout=60)
+    if probe.returncode:raise ReleaseError('Source Node dependency could not be loaded; see isolated dependency setup')
+    return expected
+
 
 def validate_suite(path,expected_files):
     result=read_json(path)
@@ -74,6 +105,9 @@ def validate_suite(path,expected_files):
     return result
 
 def runtime_files(source):
+    if (source/MANIFEST).is_file():
+        try:return set(snapshot_contract(source)['files'])
+        except ValueError as error:raise ReleaseError(str(error)) from error
     names=set(FIXED)
     # The reviewed upstream layout includes deliberately omitted developer/Word
     # utilities. New helpers/assets outside the extensible directories require
@@ -110,23 +144,30 @@ def apply_runtime_patch(snapshot,patch):
         if result.returncode:raise ReleaseError(result.stderr.strip() or 'Runtime patch failed')
 
 def prepare_build(tool,source,build,version,commit):
+    contract=snapshot_contract(source) if (source/MANIFEST).is_file() else None
+    contract_name=contract['contract'] if contract else legacy_contract(tool,commit)
     build.mkdir()
     names=runtime_files(source)
     original={n:sha(source/n) for n in names}
     for name in TOOLING:
         p=tool/name; reject_links(p); dest=build/name; dest.parent.mkdir(parents=True,exist_ok=True); shutil.copyfile(p,dest)
     # Work on a private runtime copy; source-suite checkout stays pristine.
-    snapshot=build/'runtime-source'; snapshot.mkdir()
-    for name in names:
-        dest=snapshot/name; dest.parent.mkdir(parents=True,exist_ok=True)
-        dest.write_text((source/name).read_text(encoding='utf-8-sig'),encoding='utf-8',newline='\n')
-    patch=(tool/'release-assets/secure-source.patch').resolve()
-    apply_runtime_patch(snapshot,patch)
-    # New scenarios retain credit too; scripts already carrying it are left alone.
-    for name in names:
-        p=snapshot/name
-        if p.suffix in ('.ps1','.psm1') and '# Developed entirely by Bruno Vijverman.' not in p.read_text(encoding='utf-8'):
-            p.write_text('# Developed entirely by Bruno Vijverman.\n'+p.read_text(encoding='utf-8'),encoding='utf-8')
+    snapshot=build/'runtime-source'
+    if contract:
+        shutil.copyfile(source/MANIFEST,build/'source-runtime-contract.json')
+        shutil.copyfile(source/EXPORTER,build/'export-runtime.ps1')
+        export_runtime(source,snapshot,build/'export-runtime.ps1',build/'source-runtime-contract.json','Disk',names)
+    else:
+        snapshot.mkdir()
+        for name in names:
+            dest=snapshot/name; dest.parent.mkdir(parents=True,exist_ok=True)
+            dest.write_text((source/name).read_text(encoding='utf-8-sig'),encoding='utf-8',newline='\n')
+        apply_runtime_patch(snapshot,(tool/'release-assets/secure-source.patch').resolve())
+        # Frozen legacy credit adaptation. Contract sources are exported unchanged.
+        for name in names:
+            p=snapshot/name
+            if p.suffix in ('.ps1','.psm1') and '# Developed entirely by Bruno Vijverman.' not in p.read_text(encoding='utf-8'):
+                p.write_text('# Developed entirely by Bruno Vijverman.\n'+p.read_text(encoding='utf-8'),encoding='utf-8')
     for directory in ['modules','scenarios']:
         if {p.name for p in (source/directory).glob('*.ps*1')}!={p.name for p in (snapshot/directory).glob('*.ps*1')}:
             raise ReleaseError(f'Undeclared runtime script type in {directory}')
@@ -134,7 +175,10 @@ def prepare_build(tool,source,build,version,commit):
     if count==0: raise ReleaseError('No assessment scenarios found')
     write_json(build/'snapshot-baseline.json',{n:sha(snapshot/n) for n in sorted(names)})
     configuration={'source_commit':commit,'version':version,'scenario_count':count,'runtime_files':len(names),
-                   'source_hashes':original,'tool_sha256':hashlib.sha256(''.join(sha(tool/n) for n in TOOLING+['secure_release.py','release_support.py','release-assets/secure-source.patch','release-assets/source-layout.json','release-assets/launcher-unicode-test.py','release-assets/compare-report-results.ps1']+LICENCE_INPUTS).encode()).hexdigest()}
+                   'source_hashes':original,'runtime_contract':contract_name,'tool_sha256':tool_input_hash(tool)}
+    if contract:
+        configuration['runtime_manifest_sha256']=sha(source/MANIFEST)
+        configuration['runtime_exporter_sha256']=sha(source/EXPORTER)
     write_json(build/'release-input.json',configuration)
     program=build/'launcher/Program.cs'
     if program.read_text().count('TimeSpan.FromSeconds(60)')!=2: raise ReleaseError('Secure 60-second heartbeat contract changed')
@@ -158,7 +202,8 @@ def prepare_build(tool,source,build,version,commit):
     replace(build/'prepare-verification.py',"Path(r'D:\\M365-LOA-v2\\tools\\Measure-AssessmentText.ps1')","(ROOT.parent/'source/tools/Measure-AssessmentText.ps1')")
     # Strong Pester completion checks, including discovery/container errors.
     verifier=build/'verify-memory-scenarios.ps1'
-    replace(verifier,'Import-Module Pester -ErrorAction Stop','Import-Module Pester -RequiredVersion 5.7.1 -ErrorAction Stop')
+    pester_version=contract['manifest']['testModules']['Pester'] if contract else '5.7.1'
+    replace(verifier,'Import-Module Pester -ErrorAction Stop',f'Import-Module Pester -RequiredVersion {pester_version} -ErrorAction Stop')
     replace(verifier,"$result=Invoke-Pester -Configuration $config", "$result=Invoke-Pester -Configuration $config\nif ($result.Result -ne 'Passed' -or $result.NotRunCount -gt 0 -or @($result.Containers | Where-Object { $_.ErrorRecord.Count -gt 0 -or $_.Result -notin @('Passed','Skipped') }).Count -gt 0) { throw 'In-memory suite discovery/completion failed' }")
     shutil.copyfile(tool/'release-assets/compare-report-results.ps1',build/'compare-report-results.ps1')
     for cache in ['dotnet-home','nuget-packages','nuget-http','nuget-scratch','nuget-plugins']:

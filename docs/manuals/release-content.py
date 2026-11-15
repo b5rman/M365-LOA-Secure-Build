@@ -27,10 +27,14 @@ The build machine needs Git, Python 3.12 or newer with the existing build depend
       ('pipeline','What runs','What the command does',r'''
 1. **Pin the revision.** Resolve the supplied commit or tag to one full SHA.
 2. **Isolate the inputs.** Clone that revision into a new private run folder and capture the required build tools.
-3. **Prepare the Secure edition.** Apply the maintained console, report and in-memory loading adaptations. Unsupported changes stop the run.
-4. **Check the source and build.** Run the source suite and compile a fresh native Windows EXE.
+3. **Prepare the Secure edition.** Validate the source-owned runtime contract and export its declared files. The source owns the Secure console/report profile and memory loading support; exact older commits use their reviewed legacy adapter. Unsupported contracts or missing runtime files stop the run before packaging.
+4. **Check the source and build.** Install the exact declared Node.js test dependencies inside the isolated source copy with lifecycle scripts disabled, run the full source suite, and compile a fresh native Windows EXE.
 5. **Verify the result.** Run launcher and in-memory scenario tests, generate synthetic reports, compare workbook values/types/formulas, and check native integrity and version metadata.
 6. **Create the private base release.** Stage the approved files, verify checksums and ZIP contents, then place the verified base release in its versioned publication folder. Use Company ZIP afterwards to prepare the file you send.
+
+### Compatibility and source selection
+
+The Build Manager shows Secure compatibility separately from GitHub test evidence. Refreshing preserves the selected commit; if it disappears, select another version explicitly. Adding unrelated developer tools or documentation does not change the runtime payload. A supported contract still requires all source and native checks to pass.
 
 ### Licence enforcement persists
 
