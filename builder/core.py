@@ -135,7 +135,7 @@ def discover_versions(source,refresh=False,emit=lambda row:None,workspace=None):
     return {'versions':rows,'warning':warning,'checkedAt':dt.datetime.now(dt.timezone.utc).isoformat(),'branch':branch}
 
 def company_name(value):
-    if not isinstance(value,str) or not value.strip() or len(value)>200 or any(ord(c)<32 or ord(c)==127 for c in value):raise ValueError('Enter a company name of 1â€“200 characters without control characters.')
+    if not isinstance(value,str) or not value.strip() or len(value)>200 or any(ord(c)<32 or ord(c)==127 for c in value):raise ValueError('Enter a company name of 1-200 characters without control characters.')
     return value.strip()
 
 def licence_id(value):
