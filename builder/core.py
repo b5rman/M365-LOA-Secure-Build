@@ -107,6 +107,18 @@ def add_verified_sources(rows,workspace,source,ref):
         except (ValueError,RuntimeError,OSError,KeyError,TypeError):continue
     return result
 
+def revision_compatibility(source,commit,workspace=None):
+    # Import from the installed tooling, not from the selected audit source.
+    if str(ROOT) not in sys.path:sys.path.insert(0,str(ROOT))
+    from source_compatibility import check_revision
+    try:
+        result=check_revision(Path(source),commit,Path(workspace) if workspace else ROOT)
+        if not isinstance(result,dict) or result.get('source_commit')!=commit or type(result.get('compatible')) is not bool:
+            raise ValueError('Compatibility receipt does not match the selected source revision.')
+        return {**result,'reason':redact(result.get('reason',''))}
+    except (OSError,ValueError,RuntimeError,subprocess.TimeoutExpired) as error:
+        return {'compatible':False,'reason':'Secure compatibility could not be verified: '+redact(error),'contract':'','source_commit':commit}
+
 def discover_versions(source,refresh=False,emit=lambda row:None,workspace=None):
     source=no_links(source)
     remote=git(source,'remote','get-url','origin')
@@ -131,7 +143,11 @@ def discover_versions(source,refresh=False,emit=lambda row:None,workspace=None):
     except (RuntimeError,ValueError,subprocess.TimeoutExpired,OSError):
         warning=(warning+' GitHub test evidence is unavailable; use Status to check access.').strip()
     if workspace:rows=add_verified_sources(rows,workspace,source,ref)
-    for row in rows:row['display']=f"v{row['version']} | {row['date']} | {row['evidence']} | {row['commit'][:8]}"
+    emit({'type':'progress','message':'Checking Secure packaging compatibility for each source revision...'})
+    for row in rows:
+        row['compatibility']=revision_compatibility(source,row['commit'],workspace)
+        label='Secure compatible' if row['compatibility']['compatible'] else 'Secure incompatible'
+        row['display']=f"v{row['version']} | {row['date']} | {row['evidence']} | {label} | {row['commit'][:8]}"
     return {'versions':rows,'warning':warning,'checkedAt':dt.datetime.now(dt.timezone.utc).isoformat(),'branch':branch}
 
 def company_name(value):
@@ -199,9 +215,9 @@ def load_package_module(workspace):
 def current_tool_hash(workspace):
     # Use exactly the same build inputs as prepare_build; do not infer compatibility from version alone.
     sys.path.insert(0,str(workspace))
-    from release_support import TOOLING, LICENCE_INPUTS
-    names=TOOLING+['secure_release.py','release_support.py','release-assets/secure-source.patch','release-assets/source-layout.json','release-assets/launcher-unicode-test.py','release-assets/compare-report-results.ps1']+LICENCE_INPUTS
-    return hashlib.sha256(''.join(digest(no_links(Path(workspace)/n)) for n in names).encode()).hexdigest()
+    from release_support import tool_input_hash
+    return tool_input_hash(Path(workspace))
+
 
 def reusable_release(workspace,commit,version):
     root=no_links(Path(workspace)/'releases/published')
@@ -245,6 +261,9 @@ def create_package(workspace,source,request,emit):
     if not re.fullmatch('[0-9a-f]{40}',commit):raise ValueError('Select an exact LOA release revision.')
     version=version_at(source,commit)
     if version!=request.get('version'):raise ValueError('Selected version no longer matches its source revision.')
+    compatibility=revision_compatibility(source,commit,workspace)
+    if not compatibility['compatible']:
+        raise ReleaseBuildError('This LOA version is not compatible with the current Secure builder. '+compatibility['reason'])
     # Check company/key eligibility before a long build. No implicit issuance in the default path.
     rows=run_json(command_for(workspace,'list',{}),workspace)
     key_id=request.get('id');new=bool(request.get('newKey'))

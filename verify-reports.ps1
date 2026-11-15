@@ -1,6 +1,7 @@
 using module .\runtime-source\modules\Classes.psm1
 param([string]$PackageRoot = (Join-Path $PSScriptRoot 'runtime-source'))
 $ErrorActionPreference = 'Stop'
+$env:LOA_OUTPUT_PROFILE = 'Secure'
 $verificationRoot = Join-Path $PSScriptRoot ('verification-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
 $null = New-Item -ItemType Directory -Path $verificationRoot
 $parsed = 0

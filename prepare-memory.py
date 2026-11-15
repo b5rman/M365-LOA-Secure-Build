@@ -1,10 +1,37 @@
 """Create distribution-only loader adaptations from an immutable source snapshot."""
 from pathlib import Path
-import hashlib,json,re
+import hashlib,json,re,uuid
+from runtime_export import export_runtime
+from source_compatibility import no_links
 ROOT=Path(__file__).resolve().parent
 SOURCE=ROOT/'runtime-source'
 DEST=ROOT/'memory-source'
 manifest=json.loads((ROOT/'snapshot-baseline.json').read_text())
+# Contract-bearing source owns its AST adaptation. Keep the historic adapter
+# below only for explicitly pinned legacy releases selected by prepare_build.
+if (ROOT/'source-runtime-contract.json').is_file():
+    for name,digest in manifest.items():
+        no_links(SOURCE/name)
+        if hashlib.sha256((SOURCE/name).read_bytes()).hexdigest()!=digest:raise ValueError('Runtime snapshot hash mismatch: '+name)
+    pending=ROOT/('memory-export-'+uuid.uuid4().hex)
+    row=export_runtime(SOURCE,pending,ROOT/'export-runtime.ps1',ROOT/'source-runtime-contract.json','Memory',set(manifest))
+    # Only replace this build's own verified output. Reject unexpected paths or
+    # links before removing anything; never recurse through a reparse point.
+    no_links(DEST)
+    if DEST.exists():
+        if DEST.resolve().parent!=ROOT.resolve():raise ValueError('Unexpected memory output boundary')
+        entries=list(DEST.rglob('*'))
+        for item in entries:no_links(item)
+        if {p.relative_to(DEST).as_posix() for p in entries if p.is_file()}!=set(manifest):raise ValueError('Unexpected files in previous memory export')
+        for item in sorted(entries,key=lambda p:len(p.parts),reverse=True):
+            if item.is_file():item.unlink()
+            else:item.rmdir()
+        DEST.rmdir()
+    pending.rename(DEST)
+    (ROOT/'memory-manifest.json').write_text(json.dumps(row['files'],indent=2),encoding='utf-8')
+    print(json.dumps({'files':len(row['files']),'runtime_contract':'loa-runtime-v1'}))
+    raise SystemExit(0)
+
 def replace_once(text,old,new):
     assert text.count(old)==1, f'Expected one adaptation anchor: {old[:90]}'
     return text.replace(old,new,1)

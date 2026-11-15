@@ -1,0 +1,106 @@
+from pathlib import Path
+import copy, json, subprocess, tempfile, unittest
+import source_compatibility as contract
+
+class ContractTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp=tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parent)
+        self.addCleanup(self.tmp.cleanup)
+        self.root=Path(self.tmp.name)
+        self.doc={"schemaVersion":1,"memorySourceVersion":1,
+            "entryPoints":{"audit":"Invoke-M365LOA.ps1","auditLogProbe":"tools/Invoke-AuditLogProbe.ps1"},
+            "profiles":["Standard","Secure"],"classSource":"modules/Classes.psm1",
+            "moduleDirectory":"modules","scenarioDirectory":"scenarios",
+            "reportScripts":["postprocess/M365-Heatmap.ps1","postprocess/M365-SummaryXLS.ps1","postprocess/M365-RemediationPlan.ps1"],
+            "dataFiles":["data/LOA_RulePack_M365.json","data/M365SkuData.json","data/M365SkuPricing.csv","remediation/RemediationActions.json"],
+            "testModules":{"Pester":"5.7.1","Microsoft.Graph.Authentication":"2.36.1","Microsoft.Graph.Identity.DirectoryManagement":"2.36.1","ImportExcel":"7.8.10"}}
+        self.names=set(self.doc['entryPoints'].values())|set(self.doc['reportScripts'])|set(self.doc['dataFiles'])|{'modules/Classes.psm1','modules/Helpers.psm1','scenarios/010-Test.ps1',contract.EXPORTER,contract.MANIFEST,'tools/Invoke-LoaSuite.ps1'}
+        self.write_tree()
+
+    def write_tree(self):
+        for name in self.names:
+            p=self.root/name;p.parent.mkdir(parents=True,exist_ok=True)
+            p.write_text('{}' if name.endswith('.json') else '# fixture',encoding='utf-8')
+        (self.root/contract.MANIFEST).write_text(json.dumps(self.doc),encoding='utf-8')
+
+    def git(self,*args):
+        return subprocess.check_output(['git','-C',str(self.root),*args],text=True,encoding='utf-8').strip()
+
+    def commit(self):
+        self.git('init','-q');self.git('config','user.name','Fixture');self.git('config','user.email','fixture@example.invalid')
+        self.git('add','.');self.git('commit','-qm','fixture')
+        return self.git('rev-parse','HEAD')
+
+    def test_unrelated_files_do_not_change_payload(self):
+        first=contract.snapshot_contract(self.root)
+        (self.root/'tools/New-DeveloperTool.ps1').write_text('throw "not shipped"',encoding='utf-8')
+        (self.root/'Customer.key').write_text('private sentinel',encoding='utf-8')
+        second=contract.snapshot_contract(self.root)
+        self.assertEqual(first['files'],second['files'])
+        self.assertNotIn(contract.EXPORTER,first['files'])
+        self.assertNotIn(contract.MANIFEST,first['files'])
+        self.assertEqual(first['scenario_count'],1)
+
+    def test_missing_runtime_input_and_undeclared_runtime_type_rejected(self):
+        (self.root/'modules/Classes.psm1').unlink()
+        with self.assertRaisesRegex(ValueError,'Classes'):contract.snapshot_contract(self.root)
+        self.write_tree()
+        (self.root/'modules/helper.ps1').write_text('# dependency',encoding='utf-8')
+        with self.assertRaisesRegex(ValueError,'runtime'):contract.snapshot_contract(self.root)
+
+    def test_schema_paths_and_data_are_strict(self):
+        changes=[('schemaVersion',2),('schemaVersion',True),('memorySourceVersion',2),('classSource','../Classes.psm1'),('moduleDirectory','modules/..'),('dataFiles',self.doc['dataFiles']+['modules/Helpers.psm1']),('testModules',{'Pester':'5.7.1; bad'})]
+        for key,value in changes:
+            with self.subTest(key=key,value=value):
+                row=copy.deepcopy(self.doc);row[key]=value
+                with self.assertRaises(ValueError):contract.validate_manifest(row,self.names)
+
+    def test_duplicate_json_keys_and_case_collisions_rejected(self):
+        (self.root/contract.MANIFEST).write_text('{"schemaVersion":1,"schemaVersion":2}',encoding='utf-8')
+        with self.assertRaisesRegex(ValueError,'Duplicate'):contract.snapshot_contract(self.root)
+        with self.assertRaisesRegex(ValueError,'collision'):contract.validate_manifest(self.doc,self.names|{'modules/classes.psm1'})
+
+    def test_revision_is_exact_ignores_dirty_tree_and_checks_required_files(self):
+        revision=self.commit()
+        (self.root/'modules/Classes.psm1').unlink()
+        result=contract.check_revision(self.root,revision,Path(__file__).parent)
+        self.assertIs(result['compatible'],True)
+        self.assertEqual(result['source_commit'],revision)
+        self.assertEqual(result['contract'],'loa-runtime-v1')
+        self.git('add','-u');self.git('commit','-qm','remove class')
+        bad=contract.check_revision(self.root,self.git('rev-parse','HEAD'),Path(__file__).parent)
+        self.assertIs(bad['compatible'],False)
+        self.assertIn('Classes',bad['reason'])
+        with self.assertRaises(ValueError):contract.check_revision(self.root,'HEAD',Path(__file__).parent)
+
+    def test_unknown_legacy_revision_is_not_silently_patched(self):
+        (self.root/contract.MANIFEST).unlink()
+        result=contract.check_revision(self.root,self.commit(),Path(__file__).parent)
+        self.assertIs(result['compatible'],False)
+        self.assertIn('contract',result['reason'])
+
+    def test_consumer_selects_declared_inputs_and_source_test_pins(self):
+        import release_support as support
+        names=support.runtime_files(self.root)
+        self.assertEqual(names,set(contract.snapshot_contract(self.root)['files']))
+        output=self.root/'test-run';output.mkdir()
+        command=support.source_suite_command(self.root,output/'tests',output/'build')
+        self.assertIn("-RequiredVersion '5.7.1'",(output/'prerequisites.ps1').read_text())
+        self.assertNotIn('.github/workflows',str(command))
+
+    def test_export_receipt_hashes_and_membership_are_verified(self):
+        import runtime_export
+        from unittest.mock import patch
+        dest=self.root/'export';source=self.root/'source';source.mkdir();expected={'modules/Classes.psm1'}
+        def run(argv,**kwargs):
+            from types import SimpleNamespace
+            p=dest/'modules/Classes.psm1';p.parent.mkdir(parents=True);p.write_text('# result',encoding='utf-8')
+            return SimpleNamespace(returncode=0,stdout=json.dumps({'schemaVersion':1,'mode':'Memory','files':{'modules/Classes.psm1':'0'*64},'scenarioCount':1}),stderr='')
+        with patch.object(runtime_export.subprocess,'run',side_effect=run),self.assertRaisesRegex(ValueError,'hash'):
+            runtime_export.export_runtime(source,dest,self.root/contract.EXPORTER,self.root/contract.MANIFEST,'Memory',expected)
+
+    def test_symlink_git_mode_is_not_a_runtime_file(self):
+        modes={n:'100644' for n in self.names};modes['modules/Helpers.psm1']='120000'
+        with self.assertRaisesRegex(ValueError,'regular'):contract.validate_manifest(self.doc,self.names,modes)
+
+if __name__=='__main__':unittest.main()

@@ -28,6 +28,9 @@ try {
     $global:LoaMemoryEntry=$launch.Entry
     $entryBlock=Get-LoaMemoryScript $launch.Entry
     $bound=Convert-LoaMemoryArguments -Script $entryBlock -Arguments $launch.Arguments
+    if ($launch.Entry -eq 'Invoke-M365LOA.ps1' -and @($entryBlock.Ast.ParamBlock.Parameters | Where-Object { $_.Name.VariablePath.UserPath -eq 'OutputProfile' }).Count) {
+        $bound['OutputProfile']='Secure'
+    }
     # Fail closed during package setup, then restore the normal fresh pwsh -File
     # error policy before running the unchanged audit. Modules read global scope.
     $ErrorActionPreference='Continue'

@@ -47,6 +47,35 @@ function Read-BuilderOperation($State) {
         Write-Output $State.Result
     }
 }
+function Test-BuilderVersionCompatible($Version) {
+    return ($null -ne $Version -and $Version.commit -cmatch '^[0-9a-f]{40}$' -and
+        $Version.compatibility.compatible -is [bool] -and $Version.compatibility.compatible -and
+        $Version.compatibility.source_commit -ceq $Version.commit)
+}
+function Get-BuilderVersionDetail($Version) {
+    if($null -eq $Version){return 'Select a Secure-compatible release to create a package.'}
+    $label=if(Test-BuilderVersionCompatible $Version){'Secure compatible'}else{'Secure incompatible or unchecked'}
+    $reason=if($Version.compatibility.reason){$Version.compatibility.reason}else{'Refresh versions to check compatibility.'}
+    return 'Source: '+$Version.commit+[Environment]::NewLine+$Version.evidence+' | '+$label+[Environment]::NewLine+$reason
+}
+function Set-BuilderVersions($Combo,$Versions) {
+    # Preserve the exact chosen revision, including an unavailable choice across retries.
+    $previous=if($Combo.SelectedItem){$Combo.SelectedItem.commit}else{$Combo.Tag}
+    $Combo.Items.Clear()
+    foreach($row in $Versions){[void]$Combo.Items.Add([pscustomobject]$row)}
+    $Combo.SelectedIndex=-1
+    if($previous){
+        $Combo.Tag=$previous
+        for($i=0;$i -lt $Combo.Items.Count;$i++){
+            if($Combo.Items[$i].commit -ceq $previous){$Combo.SelectedIndex=$i;return ''}
+        }
+        return 'The selected source revision '+$previous+' is no longer available. Select a version explicitly; no older release was substituted.'
+    }
+    $latest=$Combo.Items | Where-Object { (Test-BuilderVersionCompatible $_) -and $_.evidence -in @('GitHub checks passed','Source tests passed') } |
+        Sort-Object -Property @{Expression={[version]$_.version};Descending=$true},@{Expression={$_.date};Descending=$true} | Select-Object -First 1
+    if($null -ne $latest){$Combo.SelectedItem=$latest;$Combo.Tag=$latest.commit;return ''}
+    return 'No Secure-compatible release with verified test evidence is available. Review the version list and compatibility details.'
+}
 function Set-BuilderPackageKeys($Combo,$Keys,[string]$Company) {
     # A single eligible key was an automatic default, not an explicit choice.
     $priorEligible=@($Combo.Items | Where-Object { -not $_.newKey }).Count
@@ -88,7 +117,7 @@ function New-BuilderWindow {
     $view.RefreshVersions=Button 'Refresh versions';$sourceRow.Controls.Add($view.Source);$sourceRow.Controls.Add($view.RefreshVersions)
     $build.Controls.Add((Label 'LOA source repository'));$build.Controls.Add($sourceRow)
     $view.Version=[Windows.Forms.ComboBox]::new();$view.Version.Width=820;$view.Version.DropDownStyle='DropDownList';$view.Version.DisplayMember='display'
-    $build.Controls.Add((Label 'LOA version / verification'));$build.Controls.Add($view.Version)
+    $build.Controls.Add((Label 'LOA version / test evidence / Secure compatibility'));$build.Controls.Add($view.Version)
     $view.VersionDetail=Label 'Refresh versions to load available release points.';$view.VersionDetail.MaximumSize=[Drawing.Size]::new(830,0);$build.Controls.Add($view.VersionDetail)
     $view.Company=[Windows.Forms.TextBox]::new();$view.Company.Width=500
     $build.Controls.Add((Label 'Company'));$build.Controls.Add($view.Company)
@@ -130,4 +159,4 @@ function Show-BuilderExpiryDialog([Windows.Forms.Form]$Owner,[string]$Title,[str
     if($dialog.ShowDialog($Owner) -eq 'OK'){$result=@{company=$name.Text;noExpiry=$none.Checked};if(-not $none.Checked){$result.expiry=$date.Value.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'")}}
     $dialog.Dispose();return $result
 }
-Export-ModuleMember -Function Update-BuilderStartupQueue,Set-BuilderPackageKeys,New-BuilderState,Start-BuilderOperation,Read-BuilderOperation,New-BuilderWindow,Show-BuilderExpiryDialog
+Export-ModuleMember -Function Test-BuilderVersionCompatible,Get-BuilderVersionDetail,Set-BuilderVersions,Update-BuilderStartupQueue,Set-BuilderPackageKeys,New-BuilderState,Start-BuilderOperation,Read-BuilderOperation,New-BuilderWindow,Show-BuilderExpiryDialog

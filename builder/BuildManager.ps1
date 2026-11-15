@@ -13,7 +13,7 @@ function Log([string]$Text){$view.Log.AppendText($Text+[Environment]::NewLine);i
 function Sync-Controls {
     foreach($name in @('Source','RefreshVersions','Version','Company','PackageKey','RefreshKeys','History','Issue','SetExpiry','Revoke','Reactivate','Delete','RefreshStatus','GithubLogin','CloudflareLogin')){$view[$name].Enabled=-not $state.Busy}
     foreach($name in @('Issue','SetExpiry','Revoke','Reactivate','Delete')){if($state.NeedsRefresh){$view[$name].Enabled=$false}}
-    $view.Package.Enabled=(-not $state.Busy -and -not $state.NeedsRefresh -and $null -ne $view.Version.SelectedItem -and $null -ne $view.PackageKey.SelectedItem -and -not [string]::IsNullOrWhiteSpace($view.Company.Text))
+    $view.Package.Enabled=(-not $state.Busy -and -not $state.NeedsRefresh -and (Test-BuilderVersionCompatible $view.Version.SelectedItem) -and $null -ne $view.PackageKey.SelectedItem -and -not [string]::IsNullOrWhiteSpace($view.Company.Text))
     $view.OpenOutput.Enabled=(-not $state.Busy -and $null -ne $script:zip)
 }
 function Start-Action([hashtable]$Request){
@@ -56,12 +56,13 @@ $view.History.Add_CheckedChanged({Render-Keys})
 $view.Company.Add_TextChanged({Refresh-PackageKeys})
 $view.PackageKey.Add_SelectedIndexChanged({Sync-Controls})
 $view.Version.Add_SelectedIndexChanged({
-    if($view.Version.SelectedItem){$v=$view.Version.SelectedItem;$view.VersionDetail.Text='Source: '+$v.commit+[Environment]::NewLine+'The release command runs its checks before publishing a package.'}
+    $view.VersionDetail.Text=Get-BuilderVersionDetail $view.Version.SelectedItem
     Sync-Controls
 })
 $view.Package.Add_Click({
     $version=$view.Version.SelectedItem;$key=$view.PackageKey.SelectedItem
     if(-not $version -or -not $key){return}
+    if(-not (Test-BuilderVersionCompatible $version)){Notice 'Select a Secure-compatible version before creating a package.';return}
     $request=@{action='package';company=$view.Company.Text;version=$version.version;commit=$version.commit;newKey=$key.newKey}
     if($key.newKey){
         $choice=Show-BuilderExpiryDialog $view.Form 'Create a new company key and ZIP' $view.Company.Text
@@ -102,8 +103,8 @@ $timer.Add_Tick({
                 elseif($event.type -eq 'result'){
                     if($event.ok){
                         if($event.ContainsKey('versions')){
-                            $view.Version.Items.Clear();foreach($row in $event.versions){[void]$view.Version.Items.Add([pscustomobject]$row)}
-                            if($view.Version.Items.Count){$view.Version.SelectedIndex=0;for($i=0;$i -lt $view.Version.Items.Count;$i++){if($view.Version.Items[$i].evidence -in @('GitHub checks passed','Source tests passed')){$view.Version.SelectedIndex=$i;break}}}
+                            $selectionMessage=Set-BuilderVersions $view.Version $event.versions
+                            if($selectionMessage){$view.VersionDetail.Text=$selectionMessage;Log $selectionMessage}
                             if($event.warning){Log $event.warning};Log ('Version evidence checked at '+$event.checkedAt)
                         }
                         if($event.ContainsKey('keys')){$script:keys=@($event.keys);Render-Keys}

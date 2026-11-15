@@ -50,6 +50,37 @@ try {
     Assert ($view.Tabs.TabPages.Count -eq 3) 'Expected three working areas'
     Assert ($view.Version.DropDownStyle -eq 'DropDownList') 'Version field accepts arbitrary source text'
     Assert ($view.KeysGrid.ReadOnly) 'Key grid should be read-only'
+    $shaA='a'*40;$shaB='b'*40;$shaC='c'*40
+    $versions=@(
+        @{version='0.9.236';commit=$shaC;date='2026-11-16';evidence='GitHub checks passed';display='v236';compatibility=@{compatible=$false;source_commit=$shaC;reason='Runtime contract unsupported'}},
+        @{version='0.9.234';commit=$shaA;date='2026-11-14';evidence='Source tests passed';display='v234';compatibility=@{compatible=$true;source_commit=$shaA;reason='Reviewed contract'}},
+        @{version='0.9.235';commit=$shaB;date='2026-11-15';evidence='GitHub checks passed';display='v235';compatibility=@{compatible=$true;source_commit=$shaB;reason='Reviewed contract'}}
+    )
+    Set-BuilderVersions $view.Version $versions | Out-Null
+    Assert ($view.Version.SelectedItem.commit -eq $shaB) 'Initial default was not the latest compatible tested release'
+    $view.Version.SelectedIndex=0
+    Set-BuilderVersions $view.Version $versions | Out-Null
+    Assert ($view.Version.SelectedItem.commit -eq $shaC) 'Explicit incompatible revision was silently replaced'
+    Assert (-not (Test-BuilderVersionCompatible $view.Version.SelectedItem)) 'Incompatible version can be packaged'
+    Assert ((Get-BuilderVersionDetail $view.Version.SelectedItem) -like '*Runtime contract unsupported*') 'Compatibility reason is not displayed'
+    $message=Set-BuilderVersions $view.Version @($versions[1],$versions[2])
+    Assert ($view.Version.SelectedIndex -eq -1) 'Disappearing selected revision silently fell back'
+    Assert ($message -like '*no longer available*') 'Missing selected revision was not explained'
+    Set-BuilderVersions $view.Version @($versions[1],$versions[2]) | Out-Null
+    Assert ($view.Version.SelectedIndex -eq -1) 'Repeated refresh silently replaced missing selection'
+    $view.Version.SelectedIndex=1
+    Set-BuilderVersions $view.Version @($versions[2],$versions[1]) | Out-Null
+    Assert ($view.Version.SelectedItem.commit -eq $shaB) 'Selected SHA was lost when refresh reordered releases'
+    Assert (Test-BuilderVersionCompatible $view.Version.SelectedItem) 'Compatible revision blocked'
+    Assert (-not (Test-BuilderVersionCompatible ([pscustomobject]@{commit=$shaA}))) 'Unchecked revision can be packaged'
+    Assert (-not (Test-BuilderVersionCompatible ([pscustomobject]@{commit=$shaA;compatibility=@{compatible='true';source_commit=$shaA}}))) 'String compatibility flag accepted'
+    Assert (-not (Test-BuilderVersionCompatible ([pscustomobject]@{commit=$shaA;compatibility=@{compatible=$true;source_commit=$shaB}}))) 'Compatibility from another revision accepted'
+    $view.Version.Items.Clear();$view.Version.Tag=$null
+    $unchecked=@{version='0.9.235';commit=$shaB;date='2026-11-15';evidence='Checks passed; test execution unverified';display='unverified';compatibility=@{compatible=$true;source_commit=$shaB;reason='Reviewed contract'}}
+    Set-BuilderVersions $view.Version @($versions[0],$unchecked) | Out-Null
+    Assert ($view.Version.SelectedIndex -eq -1) 'Untested or incompatible release became an automatic default'
+
+
     $keys=@(@{id='1';company='Example';status='active';expired=$false;expiry='No expiry'},@{id='2';company='Example';status='active';expired=$false;expiry='No expiry'})
     Set-BuilderPackageKeys $view.PackageKey $keys 'Example'
     Assert ($view.PackageKey.SelectedIndex -eq -1) 'Multiple active keys silently chose one'

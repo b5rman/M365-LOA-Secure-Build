@@ -1,6 +1,7 @@
 # Developed entirely by Bruno Vijverman.
 # This loader avoids extracting proprietary scripts; it does not disable PowerShell logging.
 param([Parameter(Mandatory)][hashtable]$Files,[Parameter(Mandatory)][string]$RuntimeRoot)
+$env:LOA_RUNTIME_HOST='MemoryV1'
 $global:LoaMemoryFiles=$Files
 $global:LoaMemoryScripts=@{}
 $global:LoaMemoryModules=@{}
@@ -8,6 +9,7 @@ $global:LoaMemoryRoot=$RuntimeRoot
 $global:LoaMemoryModuleRoot=Join-Path $RuntimeRoot 'modules'
 $global:LoaMemoryPostprocessRoot=Join-Path $RuntimeRoot 'postprocess'
 $global:LoaMemoryToolsRoot=Join-Path $RuntimeRoot 'tools'
+$global:LoaMemoryScenarioRoot=Join-Path $RuntimeRoot 'scenarios'
 
 function global:Test-LoaMemoryFile([string]$Name) {
     $global:LoaMemoryFiles.ContainsKey($Name.Replace('\','/'))

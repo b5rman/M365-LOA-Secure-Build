@@ -5,6 +5,7 @@ s=(ROOT/'verify-reports.ps1').read_text(encoding='utf-8-sig')
 start=s.index('$entryText =')
 prefix='''param([string]$PackageRoot = (Join-Path $PSScriptRoot 'memory-report-runtime'))
 $ErrorActionPreference='Stop'
+$env:LOA_OUTPUT_PROFILE='Secure'
 . "$PSScriptRoot/test-memory-load.ps1" -RuntimeRoot $PackageRoot
 $verificationRoot=Join-Path $PSScriptRoot ('memory-verification-'+[guid]::NewGuid().ToString('N').Substring(0,8))
 [IO.Directory]::CreateDirectory($verificationRoot)|Out-Null
@@ -21,6 +22,7 @@ s=s.replace('LiveTenantCalled = $false','LiveTenantCalled = $false\n    Propriet
 (ROOT/'verify-memory-reports.ps1').write_text(s,encoding='utf-8')
 native_prefix='''param([string]$OutputFolder=(Join-Path $env:LOA_DISTRIBUTION_ROOT 'fixture-output'))
 $ErrorActionPreference='Stop'
+$env:LOA_OUTPUT_PROFILE='Secure'
 $PackageRoot=$global:LoaMemoryRoot
 $verificationRoot=$OutputFolder
 [IO.Directory]::CreateDirectory($verificationRoot)|Out-Null

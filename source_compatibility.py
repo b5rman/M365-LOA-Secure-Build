@@ -1,0 +1,126 @@
+"""Read-only compatibility checks against immutable LOA Git revisions."""
+from pathlib import Path, PurePosixPath
+import json, os, re, subprocess
+
+MANIFEST='packaging/loa-runtime-contract.json'
+EXPORTER='tools/Export-LoaRuntime.ps1'
+DATA={'data/LOA_RulePack_M365.json','data/M365SkuData.json','data/M365SkuPricing.csv','remediation/RemediationActions.json'}
+ENTRIES={'audit':'Invoke-M365LOA.ps1','auditLogProbe':'tools/Invoke-AuditLogProbe.ps1'}
+REPORTS={'postprocess/M365-Heatmap.ps1','postprocess/M365-SummaryXLS.ps1','postprocess/M365-RemediationPlan.ps1'}
+PINS={'Pester','Microsoft.Graph.Authentication','Microsoft.Graph.Identity.DirectoryManagement','ImportExcel'}
+
+
+def parse_json(text):
+    def unique(pairs):
+        row={}
+        for key,value in pairs:
+            if key in row:raise ValueError('Duplicate contract key: '+key)
+            row[key]=value
+        return row
+    return json.loads(text,object_pairs_hook=unique)
+
+
+def safe_path(value):
+    if not isinstance(value,str) or not value or len(value)>240 or any(ord(c)<32 for c in value):raise ValueError('Invalid runtime path')
+    parts=value.split('/')
+    if any(not p or p in ('.','..') or p[-1] in ' .' or re.search(r'[<>:"\\|?*]',p) or re.fullmatch(r'(?i)(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\..*)?',p) for p in parts):raise ValueError('Unsafe runtime path: '+value)
+    return value
+
+
+def validate_manifest(doc,available,modes=None):
+    if not isinstance(doc,dict) or type(doc.get('schemaVersion')) is not int or doc['schemaVersion']!=1:raise ValueError('Unsupported LOA runtime schemaVersion; update Secure tooling')
+    if type(doc.get('memorySourceVersion')) is not int or doc['memorySourceVersion']!=1:raise ValueError('Unsupported LOA memorySourceVersion; update Secure tooling')
+    if doc.get('entryPoints')!=ENTRIES or doc.get('classSource')!='modules/Classes.psm1' or doc.get('moduleDirectory')!='modules' or doc.get('scenarioDirectory')!='scenarios':raise ValueError('Unsupported runtime entry/module contract')
+    for field,expected in [('profiles',{'Standard','Secure'}),('reportScripts',REPORTS),('dataFiles',DATA)]:
+        values=doc.get(field)
+        if not isinstance(values,list) or any(not isinstance(v,str) for v in values) or len(values)!=len(expected) or set(values)!=expected:raise ValueError('Unsupported runtime '+field)
+    pins=doc.get('testModules')
+    if not isinstance(pins,dict) or set(pins)!=PINS or any(not isinstance(v,str) or not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+',v) for v in pins.values()):raise ValueError('Unsupported source test-module pins')
+    names=set(ENTRIES.values())|REPORTS|DATA|{'modules/Classes.psm1'}
+    for name in available:
+        if name.split('/')[0] in ('modules','scenarios'):
+            safe_path(name)
+            p=PurePosixPath(name)
+            extension='.psm1' if p.parts[0]=='modules' else '.ps1'
+            if len(p.parts)!=2 or p.suffix!=extension:raise ValueError('Unsupported runtime file: '+name)
+            names.add(name)
+        elif name.split('/')[0] in ('data','remediation') and name not in DATA:
+            raise ValueError('Undeclared runtime data file: '+name)
+    required=names|{MANIFEST,EXPORTER,'tools/Invoke-LoaSuite.ps1'}
+    seen=set()
+    for name in sorted(required):
+        safe_path(name)
+        if name.casefold() in seen:raise ValueError('Runtime path case collision: '+name)
+        seen.add(name.casefold())
+        if name not in available:raise ValueError('Missing required runtime input: '+name)
+        if modes is not None and modes.get(name) not in ('100644','100755'):raise ValueError('Runtime input is not a regular Git file: '+name)
+    count=sum(n.startswith('scenarios/') for n in names)
+    if count<1:raise ValueError('Runtime contract contains no scenarios')
+    return {'contract':'loa-runtime-v1','manifest':doc,'files':sorted(names),'scenario_count':count}
+
+
+def no_links(path):
+    for item in (path,*path.parents):
+        if item.is_symlink() or item.is_junction():raise ValueError('Linked runtime input is unsupported: '+str(item))
+
+
+def snapshot_contract(source):
+    source=Path(source).absolute();no_links(source)
+    manifest=source/MANIFEST;no_links(manifest)
+    doc=parse_json(manifest.read_text(encoding='utf-8-sig'))
+    available=set()
+    # Only inspect declared resource areas; private or developer folders elsewhere
+    # neither enter the payload nor affect compatibility.
+    fixed=set(ENTRIES.values())|REPORTS|DATA|{MANIFEST,EXPORTER,'tools/Invoke-LoaSuite.ps1'}
+    for name in fixed:
+        p=source/name;no_links(p)
+        if p.is_file():available.add(name)
+    for directory in ('modules','scenarios','data','remediation'):
+        folder=source/directory;no_links(folder)
+        if not folder.is_dir():continue
+        for base,dirs,files in os.walk(folder,followlinks=False):
+            for name in dirs+files:no_links(Path(base)/name)
+            available.update((Path(base)/name).relative_to(source).as_posix() for name in files)
+    return validate_manifest(doc,available)
+
+
+def git_bytes(source,*args):
+    env=os.environ.copy()
+    for key in ('GIT_DIR','GIT_WORK_TREE','GIT_INDEX_FILE','GIT_COMMON_DIR'):env.pop(key,None)
+    result=subprocess.run(['git','-C',str(source),*args],capture_output=True,timeout=60,env=env,creationflags=subprocess.CREATE_NO_WINDOW if os.name=='nt' else 0)
+    if result.returncode:raise ValueError('Could not read selected source revision from Git')
+    if len(result.stdout)>16*1024*1024:raise ValueError('Source metadata exceeds supported size')
+    return result.stdout
+
+
+def legacy_contract(tool,commit):
+    doc=parse_json((Path(tool)/'release-assets/legacy-contracts.json').read_text(encoding='utf-8-sig'))
+    if doc.get('schemaVersion')!=1:raise ValueError('Unsupported legacy compatibility registry')
+    row=doc.get('commits',{}).get(commit)
+    if row is None:raise ValueError('This LOA revision has no supported runtime packaging contract. Use a contract-bearing LOA release or an explicitly supported legacy release.')
+    return 'legacy-'+row['version']
+
+
+def check_revision(source,commit,tool):
+    if not isinstance(commit,str) or not re.fullmatch('[0-9a-f]{40}',commit):raise ValueError('Compatibility requires an exact source commit SHA')
+    result={'compatible':False,'reason':'','contract':'','source_commit':commit}
+    try:
+        modes={}
+        for entry in git_bytes(source,'ls-tree','-r','-z',commit).split(b'\0'):
+            if not entry:continue
+            header,name=entry.split(b'\t',1)
+            mode,kind,oid=header.decode('ascii').split(' ')
+            modes[name.decode('utf-8')]=mode if kind=='blob' else kind
+        if MANIFEST in modes:
+            if modes[MANIFEST] not in ('100644','100755'):raise ValueError('Runtime contract is not a regular Git file')
+            doc=parse_json(git_bytes(source,'show',commit+':'+MANIFEST).decode('utf-8-sig'))
+            checked=validate_manifest(doc,set(modes),modes)
+            result['contract']=checked['contract']
+        else:
+            # Exact commit IDs bind every historical source byte. Never try a
+            # drifting legacy text adapter merely because a contract is absent.
+            result['contract']=legacy_contract(tool,commit)
+        result.update(compatible=True,reason='Source packaging contract supported; the release command still runs full source and native verification.')
+    except (ValueError,OSError,subprocess.SubprocessError) as error:
+        result['reason']=str(error)
+    return result

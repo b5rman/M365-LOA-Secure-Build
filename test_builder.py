@@ -28,6 +28,57 @@ class BuilderTests(unittest.TestCase):
             self.assertEqual([r['version'] for r in rows],['1.0.1','1.0.0'])
             self.assertEqual(rows[0]['commit'],expected)
 
+    def test_discovery_keeps_source_test_evidence_separate_from_secure_compatibility(self):
+        import sys, types
+        c=self.core();sha='a'*40
+        api=types.ModuleType('source_compatibility')
+        api.check_revision=lambda source,commit,tool: {'compatible':False,'reason':'Unsupported runtime contract','contract':'','source_commit':commit}
+        def git(source,*args):
+            return 'https://github.com/b5rman/M365-LOA-v2.git' if args[0]=='remote' else 'refs/remotes/origin/master'
+        row={'version':'0.9.235','commit':sha,'date':'2026-11-15','evidence':'Not verified'}
+        runs=[dict(headSha=sha,event='push',headBranch='master',workflowName=name,status='completed',conclusion='success',createdAt='2026-11-15',executed=True) for name in ['Pester Tests','PowerShell Static Analysis']]
+        with patch.dict(sys.modules,{'source_compatibility':api}),patch.object(c,'git',side_effect=git),patch.object(c,'release_points',return_value=[row]),patch.object(c,'run_json',return_value=runs),patch.object(c,'attach_execution_evidence'):
+            result=c.discover_versions(Path('.'))['versions'][0]
+        self.assertEqual(result['evidence'],'GitHub checks passed')
+        self.assertFalse(result['compatibility']['compatible'])
+        self.assertIn('Secure incompatible',result['display'])
+        self.assertEqual(result['compatibility']['reason'],'Unsupported runtime contract')
+
+    def test_incompatible_package_is_rejected_before_key_list_or_build(self):
+        import sys, types
+        c=self.core();sha='a'*40;calls=[]
+        api=types.ModuleType('source_compatibility')
+        def inspect(source,commit,tool):
+            calls.append(commit)
+            return {'compatible':False,'reason':'This source needs a different runtime contract','contract':'','source_commit':commit}
+        api.check_revision=inspect
+        with patch.dict(sys.modules,{'source_compatibility':api}),patch.object(c,'version_at',return_value='0.9.235'),patch.object(c,'run_json',side_effect=AssertionError('Key service must not be contacted')),patch.object(c,'run_build',side_effect=AssertionError('Build must not start')):
+            try:c.create_package(Path('.'),Path('.'),{'company':'Fixture','commit':sha,'version':'0.9.235','newKey':True},lambda row:None)
+            except c.ReleaseBuildError as error:result=c.failure_result('package',error)
+            else:self.fail('Unsupported source was accepted')
+        self.assertEqual(calls,[sha])
+        self.assertIn('different runtime contract',result['error'])
+        self.assertFalse(result['refreshKeys'])
+
+    def test_package_rejects_unchecked_or_wrong_revision_compatibility(self):
+        import sys, types
+        c=self.core();sha='a'*40
+        api=types.ModuleType('source_compatibility')
+        candidates=[{'compatible':'true','source_commit':sha},
+                    {'compatible':True,'source_commit':'b'*40},
+                    ValueError('Source inspection unavailable')]
+        for candidate in candidates:
+            with self.subTest(candidate=candidate):
+                def inspect(source,commit,tool):
+                    if isinstance(candidate,Exception):raise candidate
+                    return candidate
+                api.check_revision=inspect
+                with patch.dict(sys.modules,{'source_compatibility':api}),patch.object(c,'version_at',return_value='0.9.235'),patch.object(c,'run_json',side_effect=AssertionError('Unchecked source contacted key service')):
+                    try:c.create_package(Path('.'),Path('.'),{'company':'Fixture','commit':sha,'version':'0.9.235','newKey':True},lambda row:None)
+                    except c.ReleaseBuildError as error:result=c.failure_result('package',error)
+                    else:self.fail('Unchecked compatibility accepted')
+                self.assertFalse(result['refreshKeys'])
+
     def test_evidence_requires_exact_push_and_both_latest_successes(self):
         c=self.core();sha='a'*40
         runs=[dict(headSha=sha,event='push',headBranch='main',workflowName=n,status='completed',conclusion='success',createdAt='2026-01-01',executed=True,url='https://github.com/example') for n in ['Pester Tests','PowerShell Static Analysis']]
@@ -120,7 +171,7 @@ class BuilderTests(unittest.TestCase):
                 return {'zip':str(output),'zipSha256':c.digest(output),'sourceZip':str(base),'sourceZipSha256':c.digest(base),'nativeLicenceCheck':'passed','files':7,'company':'A & B','licenceId':identifier}
             class Reader:
                 def read_base(self,path):return {},{'source_commit':'a'*40,'version':'1.0.0'},''
-            with patch.object(c,'version_at',return_value='1.0.0'),patch.object(c,'run_json',side_effect=provider),patch.object(c,'reusable_release',return_value=base),patch.object(c,'load_package_module',return_value=Reader()):
+            with patch.object(c,'revision_compatibility',return_value={'compatible':True}),patch.object(c,'version_at',return_value='1.0.0'),patch.object(c,'run_json',side_effect=provider),patch.object(c,'reusable_release',return_value=base),patch.object(c,'load_package_module',return_value=Reader()):
                 result=c.create_package(root,root,{'company':'A & B','commit':'a'*40,'version':'1.0.0','id':identifier},lambda row:None)
             self.assertEqual(result['zip'],str(output));self.assertEqual(len(calls),2)
             self.assertEqual(calls[-1][-4:],['-ReleaseZip',str(base),'-LicenceId',identifier])

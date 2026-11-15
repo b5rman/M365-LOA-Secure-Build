@@ -126,6 +126,11 @@ def run_release(args):
     state={'run_id':run_id,'source_commit':commit,'status':'running','steps':[]}
     write_json(run/'result.json',state)
     try:
+        from source_compatibility import check_revision
+        compatibility=check_revision(repo,commit,tool)
+        state['compatibility']=compatibility
+        if not compatibility['compatible']:raise ReleaseError(compatibility['reason'])
+        print('[compatibility] passed: '+compatibility['contract'],flush=True)
         clone_source(repo,commit,checkout)
         declared=re.search(r'Current:\s*\*\*v(\d+\.\d+\.\d+)\*\*',(checkout/'CHANGELOG.md').read_text(encoding='utf-8-sig'))
         version=validate_version(args.version or (declared.group(1) if declared else ''))
@@ -159,6 +164,7 @@ def run_release(args):
         verification=validate_native_release(build,version)
         provenance={'product':'M365-LOA Secure','version':version,'source_commit':commit,'built_utc':datetime.datetime.now(datetime.timezone.utc).isoformat(),
                     'tool_sha256':configuration['tool_sha256'],'scenario_count':configuration['scenario_count'],
+                    'runtime_contract':configuration['runtime_contract'],
                     'licensing':configuration['licensing'],
                     'verification':{'source_tests':{k:source_result[k] for k in ['Passed','Failed','Skipped','Total']},**verification}}
         candidate=run/'candidate'; public=candidate/'M365-LOA-Secure'; public.mkdir(parents=True)

@@ -105,7 +105,7 @@ Use PowerShell 7 on the private Windows build machine:
 & 'D:\M365-LOA-Secure-Build\New-SecureRelease.ps1' -SourceRef '<tested commit SHA or local tag>'
 ```
 
-The command resolves the reference once, clones that exact commit into a fresh private run folder, runs its full offline suite, applies the maintained Secure source changes, builds the native EXE, runs the in-memory scenario and launcher checks, generates synthetic reports, compares workbook cell values/types/formulas and verifies the final executable and ZIP.
+The command resolves the reference once, clones that exact commit into a fresh private run folder, checks the selected source runtime contract, runs its full offline suite, exports the declared runtime, builds the native EXE, runs the in-memory scenario and launcher checks, generates synthetic reports, compares workbook cell values/types/formulas and verifies the final executable and ZIP.
 
 `-SourceRepo` defaults to `D:\M365-LOA-v2`. `-Version` overrides the selected commit's numeric current version from CHANGELOG.md. `-ReleaseRoot` defaults to this workspace's `releases` directory. There is no implicit source revision, pull, skip-verification option or automatic installation.
 
@@ -117,7 +117,11 @@ The currently installed Secure edition, customer audit packages, connection file
 
 The command uses Git, Python 3.12 or newer with cryptography/markdown-it-py/psutil, .NET 10 and the native Windows C++ toolchain, Node.js for report-script checks, and the PowerShell modules pinned by the selected main commit. It checks prerequisites and reports missing modules; it does not install system-wide dependencies. Native compilation may use NuGet. All audit verification uses offline/synthetic inputs and does not connect to a tenant. Intentional optional Word/Node document tests and the host-dependent symbolic-link test are recorded by exact suite/name policy in private reviewed-skips.json; arbitrary skipped tests block release.
 
-`release-assets/secure-source.patch` records the existing Secure output and console changes against the source identified in `overlay-origin.json`. This includes the 30-minute audit-log default and quieter console behavior. The maintained launcher provides the 60-second generic progress message. A new source version must accept these patches cleanly; conflicts stop the release for a maintainer to update the adaptations. Unknown runtime data or dependency layouts also require explicit maintenance. Do not bypass these checks or copy old runtime-source/test evidence into a failed run.
+New LOA versions carry `packaging/loa-runtime-contract.json` and a source-owned runtime exporter. The contract declares the runtime files, test-module versions and supported Standard/Secure behavior. Adding unrelated documentation or developer tools does not change the payload. The Secure profile retains the 30-minute audit-log default and the concise console messages; the launcher retains its 60-second progress message.
+
+The Build Manager shows **Secure compatibility separately from test evidence**. Refreshing keeps the selected source commit. If that commit disappears from the list, selection clears with an explanation; it does not silently choose an older release. Package creation checks compatibility again before contacting the key service. A compatible contract still has to pass the full source, native and report checks before publication.
+
+An unsupported contract or missing runtime dependency stops early with the reason. Update and test the LOA/Secure tooling together; do not bypass validation. Existing v0.9.233 and v0.9.235 source revisions listed in `release-assets/legacy-contracts.json` use the frozen legacy adapter. Unknown contract-free revisions are not automatically patched.
 
 Release maintenance code is in New-SecureRelease.ps1, secure_release.py and release_support.py. Run its fast behavioral suite with `python -m unittest test_secure_release -v` from this build folder. A real end-to-end command invocation is also required when changing build orchestration or verification behavior. Signing and distribution IDs remain outside this command.
 
