@@ -136,9 +136,21 @@ if ($failed.Errors.Count -ne 1 -or @(Get-ChildItem -LiteralPath $failed.Delivera
 # Preflight is executed without any tenant authentication. Hide ImportExcel to prove it fails early.
 $preflightError = $null
 try {
-    & {
-        function Get-Module { param([switch]$ListAvailable, $Name) return $null }
-        . $setupBlock
+    $contextCommand = Get-Command New-LoaSecureOutputContext -ErrorAction SilentlyContinue
+    if ($contextCommand) {
+        # The source-owned preflight executes in its module session state.
+        & $contextCommand.Module {
+            param($SourceRoot, $Destination)
+            function script:Get-Module { param([switch]$ListAvailable, $Name) return $null }
+            try { New-LoaSecureOutputContext -OutputFolder $Destination -ScriptRoot $SourceRoot }
+            finally { Remove-Item Function:\script:Get-Module }
+        } $PackageRoot (Join-Path $verificationRoot 'missing-module')
+    } else {
+        & {
+            $OutputFolder = Join-Path $verificationRoot 'missing-module'
+            function Get-Module { param([switch]$ListAvailable, $Name) return $null }
+            . $setupBlock
+        }
     }
 } catch { $preflightError = $_.Exception.Message }
 if ($preflightError -notlike 'ImportExcel is required*') { throw "Missing-module preflight failed: $preflightError" }
