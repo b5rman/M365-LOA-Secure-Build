@@ -180,10 +180,32 @@ class BuilderTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):c.run_json(['python','-c','raise SystemExit(3)'],Path('.'))
         with self.assertRaises(ValueError):c.run_json(['python','-c','print("not json")'],Path('.'))
 
+    def test_build_failure_reports_matching_receipt_without_key_uncertainty(self):
+        import sys
+        c=self.core();commit='a'*40
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);runs=root/'releases/runs';runs.mkdir(parents=True)
+            # An actual child process writes a release failure, without invoking a build or service.
+            receipt=runs/'failed-run/result.json'
+            reason='Unsupported source dependency layout; review new files: M365-LOA-v08.ps1'
+            child=("from pathlib import Path;import json;"
+                   "p=Path("+repr(str(receipt))+");p.parent.mkdir();"
+                   "p.write_text(json.dumps("+repr({'source_commit':commit,'status':'failed','error':reason})+"));"
+                   "print('[prerequisites] passed');raise SystemExit(1)")
+            popen=subprocess.Popen
+            with patch.object(c.subprocess,'Popen',side_effect=lambda argv,**kwargs:popen([sys.executable,'-c',child],**kwargs)):
+                try:c.run_build(root,root,commit,lambda row:None)
+                except RuntimeError as error:result=c.failure_result('package',error)
+                else:self.fail('Failed release was accepted')
+            self.assertIn(reason,result['error'])
+            self.assertIn(str(receipt),result['error'])
+            self.assertFalse(result['refreshKeys'],'Build-only failure incorrectly implies key mutation')
+
     def test_key_refresh_is_required_after_uncertain_mutation(self):
         c=self.core()
         result=c.failure_result('Revoke',RuntimeError('unknown'))
         self.assertTrue(result['refreshKeys']);self.assertFalse(result['ok'])
         self.assertFalse(c.failure_result('versions',RuntimeError())['refreshKeys'])
+        self.assertTrue(c.failure_result('package',RuntimeError('unknown'))['refreshKeys'])
 
 if __name__=='__main__':unittest.main()

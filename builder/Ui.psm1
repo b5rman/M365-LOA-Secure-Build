@@ -39,7 +39,9 @@ function Read-BuilderOperation($State) {
         if($State.Invalid -or $null -eq $State.Result -or ($State.Process.ExitCode -ne 0 -and $State.Result.ok)){
             $State.Result=@{type='result';ok=$false;error='The operation ended without a valid completion receipt. Refresh status before retrying.'}
         }
-        if(-not $State.Result.ok -and $State.Action -in @('Issue','SetExpiry','Revoke','Reactivate','Delete','package')){$State.NeedsRefresh=$true}
+        # Only an explicit, valid package receipt can prove failure preceded key mutations.
+        $beforePackage=$State.Action -eq 'package' -and $State.Result.ContainsKey('refreshKeys') -and $State.Result.refreshKeys -is [bool] -and -not $State.Result.refreshKeys
+        if(-not $State.Result.ok -and -not $beforePackage -and $State.Action -in @('Issue','SetExpiry','Revoke','Reactivate','Delete','package')){$State.NeedsRefresh=$true}
         if($State.Action -eq 'list' -and $State.Result.ok -and $State.Result.ContainsKey('keys')){$State.NeedsRefresh=$false}
         $State.Process.Dispose();$State.Process=$null;$State.Busy=$false
         Write-Output $State.Result
