@@ -7,7 +7,7 @@ from source_compatibility import no_links, parse_json, safe_path
 def export_runtime(source,destination,exporter,manifest,mode,expected):
     source=Path(source).absolute();destination=Path(destination).absolute()
     for p in (source,destination,Path(exporter).absolute(),Path(manifest).absolute()):no_links(p)
-    if mode not in ('Disk','Memory'):raise ValueError('Unsupported export mode')
+    if mode not in ('Disk','Memory','MemoryTests'):raise ValueError('Unsupported export mode')
     if source==destination or source.is_relative_to(destination) or destination.is_relative_to(source):raise ValueError('Runtime export must not overlap its source')
     if destination.exists() and (not destination.is_dir() or any(destination.iterdir())):raise ValueError('Runtime export destination must be empty')
     result=subprocess.run(['pwsh','-NoProfile','-NonInteractive','-File',str(exporter),'-SourceRoot',str(source),'-OutputDirectory',str(destination),'-Mode',mode,'-ContractPath',str(manifest)],capture_output=True,text=True,encoding='utf-8',errors='strict',timeout=180,creationflags=subprocess.CREATE_NO_WINDOW if os.name=='nt' else 0)
@@ -27,4 +27,5 @@ def export_runtime(source,destination,exporter,manifest,mode,expected):
         if not isinstance(digest,str) or not re.fullmatch('[0-9a-fA-F]{64}',digest) or hashlib.sha256((destination/name).read_bytes()).hexdigest()!=digest.lower():raise ValueError('Runtime export hash mismatch: '+name)
         if mode=='Disk' and (source/name).read_bytes()!=(destination/name).read_bytes():raise ValueError('Disk runtime export changed source bytes: '+name)
     if type(row.get('scenarioCount')) is not int or row['scenarioCount']!=sum(n.startswith('scenarios/') for n in expected):raise ValueError('Runtime export scenario count mismatch')
+    row['files']={name:digest.lower() for name,digest in files.items()}
     return row

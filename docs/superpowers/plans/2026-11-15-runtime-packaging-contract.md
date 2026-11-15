@@ -65,3 +65,7 @@ Owner: root after all writers join.
 ## Ledger
 
 PR #5 Cubic findings fixed before root work; head fc0670ac1da06c2cc1c6f781461ef61397d17d31. Separate branch keeps root work out of PR #5. Native worktree creation timed out; registered Git worktree fallback preserves main checkout. The approved design is being executed without another permission stop. Task 1 and Task 3 use independent writers; root owns Task 2 and integration.
+
+Review fixes: require declared module/scenario inventories, reject directory-case aliases before Windows checkout, use manifest Pester pin for memory tests, and use source-owned MemoryTests export instead of upstream test-description anchors. Legacy adapter stays unchanged.
+
+Actual v0.9.235 acceptance exposed a skipped new report test (missing docx in isolated checkout): 16,671 passed, zero failures, 95 skips. The build correctly stopped. Root fix adds source-owned nodeTestDependencies and installs exact docx in the isolated clone with lifecycle scripts disabled, then verifies import. Do not expand the skip allowlist.

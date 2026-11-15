@@ -7,6 +7,7 @@ EXPORTER='tools/Export-LoaRuntime.ps1'
 DATA={'data/LOA_RulePack_M365.json','data/M365SkuData.json','data/M365SkuPricing.csv','remediation/RemediationActions.json'}
 ENTRIES={'audit':'Invoke-M365LOA.ps1','auditLogProbe':'tools/Invoke-AuditLogProbe.ps1'}
 REPORTS={'postprocess/M365-Heatmap.ps1','postprocess/M365-SummaryXLS.ps1','postprocess/M365-RemediationPlan.ps1'}
+MEMORY_TESTS={'tests/Classes.Tests.ps1','tests/Scenarios.Tests.ps1','tests/ScenarioEngine.Tests.ps1'}
 PINS={'Pester','Microsoft.Graph.Authentication','Microsoft.Graph.Identity.DirectoryManagement','ImportExcel'}
 
 
@@ -31,22 +32,39 @@ def validate_manifest(doc,available,modes=None):
     if not isinstance(doc,dict) or type(doc.get('schemaVersion')) is not int or doc['schemaVersion']!=1:raise ValueError('Unsupported LOA runtime schemaVersion; update Secure tooling')
     if type(doc.get('memorySourceVersion')) is not int or doc['memorySourceVersion']!=1:raise ValueError('Unsupported LOA memorySourceVersion; update Secure tooling')
     if doc.get('entryPoints')!=ENTRIES or doc.get('classSource')!='modules/Classes.psm1' or doc.get('moduleDirectory')!='modules' or doc.get('scenarioDirectory')!='scenarios':raise ValueError('Unsupported runtime entry/module contract')
-    for field,expected in [('profiles',{'Standard','Secure'}),('reportScripts',REPORTS),('dataFiles',DATA)]:
+    for field,expected in [('profiles',{'Standard','Secure'}),('reportScripts',REPORTS),('dataFiles',DATA),('memoryTestFiles',MEMORY_TESTS)]:
         values=doc.get(field)
         if not isinstance(values,list) or any(not isinstance(v,str) for v in values) or len(values)!=len(expected) or set(values)!=expected:raise ValueError('Unsupported runtime '+field)
     pins=doc.get('testModules')
     if not isinstance(pins,dict) or set(pins)!=PINS or any(not isinstance(v,str) or not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+',v) for v in pins.values()):raise ValueError('Unsupported source test-module pins')
-    names=set(ENTRIES.values())|REPORTS|DATA|{'modules/Classes.psm1'}
-    for name in available:
-        if name.split('/')[0] in ('modules','scenarios'):
+    node=doc.get('nodeTestDependencies')
+    if not isinstance(node,dict) or set(node)!={'docx'} or not isinstance(node['docx'],str) or not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+',node['docx']):raise ValueError('Unsupported source Node test dependencies')
+    names=set(ENTRIES.values())|REPORTS|DATA
+    for field,directory,extension in [('moduleFiles','modules','.psm1'),('scenarioFiles','scenarios','.ps1')]:
+        values=doc.get(field)
+        if not isinstance(values,list) or not values or any(not isinstance(n,str) for n in values) or len(set(values))!=len(values):raise ValueError('Invalid runtime inventory: '+field)
+        for name in values:
             safe_path(name)
             p=PurePosixPath(name)
-            extension='.psm1' if p.parts[0]=='modules' else '.ps1'
-            if len(p.parts)!=2 or p.suffix!=extension:raise ValueError('Unsupported runtime file: '+name)
-            names.add(name)
-        elif name.split('/')[0] in ('data','remediation') and name not in DATA:
-            raise ValueError('Undeclared runtime data file: '+name)
-    required=names|{MANIFEST,EXPORTER,'tools/Invoke-LoaSuite.ps1'}
+            if len(p.parts)!=2 or p.parts[0]!=directory or p.suffix!=extension:raise ValueError('Invalid runtime inventory path: '+name)
+        names.update(values)
+    if 'modules/Classes.psm1' not in names:raise ValueError('Missing declared runtime class source')
+    required=names|MEMORY_TESTS|{MANIFEST,EXPORTER,'tools/Invoke-LoaSuite.ps1'}
+    # Inspect case aliases BEFORE selecting exact-case logical paths. A Windows
+    # checkout cannot represent two Git entries that differ only by directory case.
+    folded={}
+    relevant={n.casefold() for n in required}
+    for name in available:
+        key=name.casefold()
+        if key in folded and (key in relevant or key.split('/')[0] in ('modules','scenarios','data','remediation')):
+            raise ValueError('Runtime path case collision: '+name)
+        folded[key]=name
+    for name in available:
+        directory=name.split('/')[0]
+        if directory.casefold() in ('modules','scenarios','data','remediation'):
+            safe_path(name)
+            if directory!=directory.casefold():raise ValueError('Unsupported runtime directory casing: '+name)
+            if name not in names:raise ValueError('Undeclared runtime file: '+name)
     seen=set()
     for name in sorted(required):
         safe_path(name)
@@ -71,7 +89,7 @@ def snapshot_contract(source):
     available=set()
     # Only inspect declared resource areas; private or developer folders elsewhere
     # neither enter the payload nor affect compatibility.
-    fixed=set(ENTRIES.values())|REPORTS|DATA|{MANIFEST,EXPORTER,'tools/Invoke-LoaSuite.ps1'}
+    fixed=set(ENTRIES.values())|REPORTS|DATA|MEMORY_TESTS|{MANIFEST,EXPORTER,'tools/Invoke-LoaSuite.ps1'}
     for name in fixed:
         p=source/name;no_links(p)
         if p.is_file():available.add(name)
@@ -105,6 +123,7 @@ def check_revision(source,commit,tool):
     if not isinstance(commit,str) or not re.fullmatch('[0-9a-f]{40}',commit):raise ValueError('Compatibility requires an exact source commit SHA')
     result={'compatible':False,'reason':'','contract':'','source_commit':commit}
     try:
+        if git_bytes(source,'cat-file','-t',commit).strip()!=b'commit':raise ValueError('Selected source ID is not a Git commit')
         modes={}
         for entry in git_bytes(source,'ls-tree','-r','-z',commit).split(b'\0'):
             if not entry:continue

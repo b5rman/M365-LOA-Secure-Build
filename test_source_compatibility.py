@@ -14,7 +14,8 @@ class ContractTests(unittest.TestCase):
             "reportScripts":["postprocess/M365-Heatmap.ps1","postprocess/M365-SummaryXLS.ps1","postprocess/M365-RemediationPlan.ps1"],
             "dataFiles":["data/LOA_RulePack_M365.json","data/M365SkuData.json","data/M365SkuPricing.csv","remediation/RemediationActions.json"],
             "testModules":{"Pester":"5.7.1","Microsoft.Graph.Authentication":"2.36.1","Microsoft.Graph.Identity.DirectoryManagement":"2.36.1","ImportExcel":"7.8.10"}}
-        self.names=set(self.doc['entryPoints'].values())|set(self.doc['reportScripts'])|set(self.doc['dataFiles'])|{'modules/Classes.psm1','modules/Helpers.psm1','scenarios/010-Test.ps1',contract.EXPORTER,contract.MANIFEST,'tools/Invoke-LoaSuite.ps1'}
+        self.doc.update(nodeTestDependencies={'docx':'9.6.1'},moduleFiles=['modules/Classes.psm1','modules/Helpers.psm1'],scenarioFiles=['scenarios/010-Test.ps1'],memoryTestFiles=['tests/Classes.Tests.ps1','tests/Scenarios.Tests.ps1','tests/ScenarioEngine.Tests.ps1'])
+        self.names=set(self.doc['memoryTestFiles'])|set(self.doc['entryPoints'].values())|set(self.doc['reportScripts'])|set(self.doc['dataFiles'])|{'modules/Classes.psm1','modules/Helpers.psm1','scenarios/010-Test.ps1',contract.EXPORTER,contract.MANIFEST,'tools/Invoke-LoaSuite.ps1'}
         self.write_tree()
 
     def write_tree(self):
@@ -48,6 +49,18 @@ class ContractTests(unittest.TestCase):
         (self.root/'modules/helper.ps1').write_text('# dependency',encoding='utf-8')
         with self.assertRaisesRegex(ValueError,'runtime'):contract.snapshot_contract(self.root)
 
+    def test_missing_declared_module_and_scenario_fail_preflight(self):
+        for name in ['modules/Helpers.psm1','scenarios/010-Test.ps1']:
+            with self.subTest(name=name),self.assertRaisesRegex(ValueError,'Missing'):
+                contract.validate_manifest(self.doc,self.names-{name})
+        with self.assertRaisesRegex(ValueError,'Undeclared'):
+            contract.validate_manifest(self.doc,self.names|{'modules/New.psm1'})
+
+    def test_windows_directory_aliases_fail_before_checkout(self):
+        for name in ['MODULES/Classes.psm1','POSTPROCESS/M365-Heatmap.ps1','PACKAGING/loa-runtime-contract.json']:
+            with self.subTest(name=name),self.assertRaisesRegex(ValueError,'collision'):
+                contract.validate_manifest(self.doc,self.names|{name})
+
     def test_schema_paths_and_data_are_strict(self):
         changes=[('schemaVersion',2),('schemaVersion',True),('memorySourceVersion',2),('classSource','../Classes.psm1'),('moduleDirectory','modules/..'),('dataFiles',self.doc['dataFiles']+['modules/Helpers.psm1']),('testModules',{'Pester':'5.7.1; bad'})]
         for key,value in changes:
@@ -73,6 +86,13 @@ class ContractTests(unittest.TestCase):
         self.assertIn('Classes',bad['reason'])
         with self.assertRaises(ValueError):contract.check_revision(self.root,'HEAD',Path(__file__).parent)
 
+    def test_tree_object_cannot_be_used_as_a_tested_commit(self):
+        self.commit()
+        tree=self.git('rev-parse','HEAD^{tree}')
+        result=contract.check_revision(self.root,tree,Path(__file__).parent)
+        self.assertIs(result['compatible'],False)
+        self.assertIn('commit',result['reason'])
+
     def test_unknown_legacy_revision_is_not_silently_patched(self):
         (self.root/contract.MANIFEST).unlink()
         result=contract.check_revision(self.root,self.commit(),Path(__file__).parent)
@@ -87,6 +107,35 @@ class ContractTests(unittest.TestCase):
         command=support.source_suite_command(self.root,output/'tests',output/'build')
         self.assertIn("-RequiredVersion '5.7.1'",(output/'prerequisites.ps1').read_text())
         self.assertNotIn('.github/workflows',str(command))
+
+    def test_node_dependencies_are_installed_in_the_isolated_checkout_without_scripts(self):
+        import release_support as support
+        output=self.root/'node-run';output.mkdir()
+        command=support.source_suite_command(self.root,output/'tests',output/'build')
+        self.assertEqual(command['node_dependencies'],{'docx':'9.6.1'})
+        script=Path(command['node_setup'][3]).read_text(encoding='utf-8')
+        self.assertIn('--ignore-scripts',script)
+        self.assertIn('--prefix $Source',script)
+        self.assertIn('9.6.1',command['node_setup'])
+        for bad in ['latest','9.6.1; whoami',True]:
+            doc=copy.deepcopy(self.doc);doc['nodeTestDependencies']['docx']=bad
+            with self.subTest(bad=bad),self.assertRaises(ValueError):contract.validate_manifest(doc,self.names)
+
+    def test_real_bootstrap_selects_secure_profile_only_for_audit(self):
+        import io, struct, zipfile
+        tooling=Path(__file__).resolve().parent
+        for entry,profile in [('Invoke-M365LOA.ps1','Secure'),('tools/Invoke-AuditLogProbe.ps1','Standard')]:
+            with self.subTest(entry=entry):
+                buffer=io.BytesIO()
+                with zipfile.ZipFile(buffer,'w') as archive:
+                    archive.writestr('memory-loader.ps1',(tooling/'memory-loader.ps1').read_bytes())
+                    archive.writestr(entry,"param([string]$OutputProfile='Standard'); @{Profile=$OutputProfile}|ConvertTo-Json -Compress")
+                header=json.dumps({'RuntimeRoot':str(self.root/'runtime'),'Entry':entry,'Arguments':['-OutputProfile','Standard']}).encode('utf-8')
+                payload=buffer.getvalue()
+                result=subprocess.run(['pwsh','-NoProfile','-File',str(tooling/'bootstrap.ps1')],input=struct.pack('<I',len(header))+header+struct.pack('<I',len(payload))+payload,capture_output=True,timeout=30)
+                self.assertEqual(result.returncode,0,result.stderr.decode('utf-8','replace'))
+                self.assertEqual(json.loads(result.stdout)['Profile'],profile)
+                self.assertFalse((self.root/'runtime').exists())
 
     def test_export_receipt_hashes_and_membership_are_verified(self):
         import runtime_export

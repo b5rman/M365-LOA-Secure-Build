@@ -35,8 +35,12 @@ def apply_unicode_contract(build,tool,include_test=True):
 
 def source_suite_command(source,output,build):
     if (source/MANIFEST).is_file():
-        pins=snapshot_contract(source)['manifest']['testModules']
+        manifest=snapshot_contract(source)['manifest']
+        pins=manifest['testModules'];node_dependencies=manifest['nodeTestDependencies']
     else:
+        revision=git(source,'rev-parse','HEAD')
+        legacy_contract(Path(__file__).parent,revision)
+        node_dependencies=read_json(Path(__file__).parent/'release-assets/legacy-contracts.json')['commits'][revision]['nodeTestDependencies']
         workflow=(source/'.github/workflows/pester.yml').read_text(encoding='utf-8-sig')
         match=re.search(r'\$pins\s*=\s*\[ordered\]@\{(.*?)\n\s*\}',workflow,re.S)
         if not match: raise ReleaseError('Selected source CI module pin contract is unsupported')
@@ -53,7 +57,22 @@ def source_suite_command(source,output,build):
     # Parameters carry paths as data; generated code contains only validated module names/versions.
     runner.write_text("param($Source,$Output)\n$ErrorActionPreference='Stop'\n"+
         f"& (Join-Path $Source 'tools/Invoke-LoaSuite.ps1') -Shards 3 -PesterVersion '{pins['Pester']}' -PinnedModule @({literals}) -OutputDirectory $Output\nexit $LASTEXITCODE\n",encoding='utf-8')
-    return {'preflight':['pwsh','-NoProfile','-File',str(script)],'suite':['pwsh','-NoProfile','-File',str(runner),str(source),str(output)]}
+    node_setup=output.parent/'install-source-node-deps.ps1'
+    node_setup.write_text("param([string]$Source,[ValidatePattern('^[0-9]+\\.[0-9]+\\.[0-9]+$')][string]$DocxVersion)\n$ErrorActionPreference='Stop'\n& npm install --prefix $Source --no-save --package-lock=false --ignore-scripts --no-audit --no-fund ('docx@'+$DocxVersion)\nif($LASTEXITCODE -ne 0){throw 'Source Node dependency installation failed'}\n",encoding='utf-8')
+    return {'preflight':['pwsh','-NoProfile','-File',str(script)],
+            'node_setup':['pwsh','-NoProfile','-File',str(node_setup),str(source),node_dependencies['docx']],
+            'node_dependencies':node_dependencies,
+            'suite':['pwsh','-NoProfile','-File',str(runner),str(source),str(output)]}
+
+
+def validate_node_dependencies(source,expected):
+    for name,version in expected.items():
+        package=source/'node_modules'/name/'package.json';reject_links(package)
+        if read_json(package).get('version')!=version:raise ReleaseError('Source Node dependency version mismatch: '+name)
+    probe=subprocess.run(['node','-e',"require(require.resolve('docx',{paths:[process.argv[1]]}));",str(source)],cwd=source,capture_output=True,text=True,timeout=60)
+    if probe.returncode:raise ReleaseError('Source Node dependency could not be loaded; see isolated dependency setup')
+    return expected
+
 
 def validate_suite(path,expected_files):
     result=read_json(path)
@@ -183,7 +202,8 @@ def prepare_build(tool,source,build,version,commit):
     replace(build/'prepare-verification.py',"Path(r'D:\\M365-LOA-v2\\tools\\Measure-AssessmentText.ps1')","(ROOT.parent/'source/tools/Measure-AssessmentText.ps1')")
     # Strong Pester completion checks, including discovery/container errors.
     verifier=build/'verify-memory-scenarios.ps1'
-    replace(verifier,'Import-Module Pester -ErrorAction Stop','Import-Module Pester -RequiredVersion 5.7.1 -ErrorAction Stop')
+    pester_version=contract['manifest']['testModules']['Pester'] if contract else '5.7.1'
+    replace(verifier,'Import-Module Pester -ErrorAction Stop',f'Import-Module Pester -RequiredVersion {pester_version} -ErrorAction Stop')
     replace(verifier,"$result=Invoke-Pester -Configuration $config", "$result=Invoke-Pester -Configuration $config\nif ($result.Result -ne 'Passed' -or $result.NotRunCount -gt 0 -or @($result.Containers | Where-Object { $_.ErrorRecord.Count -gt 0 -or $_.Result -notin @('Passed','Skipped') }).Count -gt 0) { throw 'In-memory suite discovery/completion failed' }")
     shutil.copyfile(tool/'release-assets/compare-report-results.ps1',build/'compare-report-results.ps1')
     for cache in ['dotnet-home','nuget-packages','nuget-http','nuget-scratch','nuget-plugins']:

@@ -1,5 +1,6 @@
 from pathlib import Path
-import re,shutil
+import re,shutil,json
+from runtime_export import export_runtime
 ROOT=Path(__file__).resolve().parent
 s=(ROOT/'verify-reports.ps1').read_text(encoding='utf-8-sig')
 start=s.index('$entryText =')
@@ -45,6 +46,13 @@ shutil.copytree(ROOT/'runtime-source',reference,dirs_exist_ok=True)
 for helper in Path(r'D:\M365-LOA-v2\tests').glob('*.psm1'):
     shutil.copy2(helper,reference/'tests'/helper.name)
 shutil.copy2(Path(r'D:\M365-LOA-v2\tools\Measure-AssessmentText.ps1'),reference/'tools/Measure-AssessmentText.ps1')
+if (ROOT/'source-runtime-contract.json').is_file():
+    contract=json.loads((ROOT/'source-runtime-contract.json').read_text(encoding='utf-8-sig'))
+    export_runtime(ROOT.parent/'source',tests,ROOT/'export-runtime.ps1',ROOT/'source-runtime-contract.json','MemoryTests',set(contract['memoryTestFiles']))
+    print('Prepared source-owned memory verification tests and isolated report checks')
+    raise SystemExit(0)
+
+# Only pinned legacy sources use their historical test adapter below.
 for name in ('Classes.Tests.ps1','Scenarios.Tests.ps1','ScenarioEngine.Tests.ps1'):
     source=(Path(r'D:\M365-LOA-v2\tests')/name).read_text(encoding='utf-8-sig')
     (reference/'tests'/name).write_text(source,encoding='utf-8')
