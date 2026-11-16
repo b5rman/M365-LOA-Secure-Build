@@ -181,7 +181,7 @@ def prepare_build(tool,source,build,version,commit):
         configuration['runtime_exporter_sha256']=sha(source/EXPORTER)
     write_json(build/'release-input.json',configuration)
     program=build/'launcher/Program.cs'
-    if program.read_text().count('TimeSpan.FromSeconds(60)')!=2: raise ReleaseError('Secure 60-second heartbeat contract changed')
+    if program.read_text().count('TimeSpan.FromMinutes(3)')!=2: raise ReleaseError('Secure three-minute heartbeat contract changed')
     extracted=set(re.findall(r'"((?:data|remediation)/[^"\r\n]+)"',program.read_text()))
     if extracted!=DATA: raise ReleaseError('Native extracted-data allowlist requires review')
     replace(program,'Secure edition 2026.11.06 (Windows x64)',f'Secure edition {version} (Windows x64)')

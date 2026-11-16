@@ -122,7 +122,7 @@ internal static class Program
             // Keep feedback alive even while PowerShell is inside a synchronous
             // SDK call. This reports process liveness, not collection completeness.
             var auditTimer = Stopwatch.StartNew();
-            var nextUpdate = TimeSpan.FromSeconds(60);
+            var nextUpdate = TimeSpan.FromMinutes(3);
             while (!child.WaitForExit(1000))
             {
                 if (!probe && !cancelled && auditTimer.Elapsed >= nextUpdate)
@@ -138,7 +138,7 @@ internal static class Program
                         // A closed output stream must not interrupt the audit or
                         // clean up its runtime while the child is still running.
                     }
-                    nextUpdate = auditTimer.Elapsed + TimeSpan.FromSeconds(60);
+                    nextUpdate = auditTimer.Elapsed + TimeSpan.FromMinutes(3);
                 }
             }
             try { transfer.GetAwaiter().GetResult(); }

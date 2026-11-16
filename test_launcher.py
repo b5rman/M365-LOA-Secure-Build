@@ -77,14 +77,14 @@ class LauncherTests(unittest.TestCase):
                 process.kill()
                 process.wait(timeout=10)
     def test_heartbeat_during_silent_audit_wait(self):
-        run=self.run_tool('-DelaySeconds','65',timeout=90)
+        run=self.run_tool('-DelaySeconds','185',timeout=215)
         data=self.result(run)
         heartbeats=re.findall(r'Still running \(elapsed (\d+):(\d+):(\d+)\)',run.stdout)
         self.assertEqual(len(heartbeats),1,run.stdout)
         hours,minutes,seconds=map(int,heartbeats[0])
         elapsed=hours*3600+minutes*60+seconds
-        self.assertGreaterEqual(elapsed,60)
-        self.assertLess(elapsed,70)
+        self.assertGreaterEqual(elapsed,180)
+        self.assertLess(elapsed,190)
         self.assertIn('waiting for the current operation to finish',run.stdout)
         self.assert_clean(data)
     def test_arguments_spaces_unicode_metacharacters_and_false_switch(self):
