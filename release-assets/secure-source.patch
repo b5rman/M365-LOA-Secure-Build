@@ -25,7 +25,7 @@
      With this switch no audit search is submitted and the audit-log columns of the CSV stay blank (unread).
  .PARAMETER AuditLogWaitMinutes
 -    Minutes the drain at the end of stage 3 may spend reading the audit log searches, 1 to 180. No new request starts after that limit; a request already running can end later. Default: 15.
-+    Minutes the drain at the end of stage 3 may spend reading the audit log searches, 1 to 180. No new request starts after that limit; a request already running can end later. Default: 30.
++    Minutes the drain at the end of stage 3 may spend reading the audit log searches, 1 to 180. No new request starts after that limit; a request already running can end later. Default: 90.
  .PARAMETER AuditLogMaxInFlight
      Most audit log searches submitted at once, 1 to 50. Microsoft's baseline is at least 50 queued or running searches per tenant, shared with other applications, and the default stays below it. Default: 40.
  .PARAMETER PowerPlatformAuditCoverageConfirmed
@@ -43,7 +43,7 @@
      [switch]$SkipAuditLog,
      [ValidateRange(1, 180)]
 -    [int]$AuditLogWaitMinutes = 15,
-+    [int]$AuditLogWaitMinutes = 30,
++    [int]$AuditLogWaitMinutes = 90,
      [ValidateRange(1, 50)]
      [int]$AuditLogMaxInFlight = 40,
      # The operator's statement that the customer confirmed every relevant production environment logs to Purview for the window: the one fact the
@@ -75,7 +75,8 @@
  $logFile = Initialize-LogFile -OutputFolder $OutputFolder -VerboseLog:$VerboseLog
  Write-Log "Parameters: ReportPeriod=$ReportPeriod, InactiveSignInDays=$InactiveSignInDays, SkipEXO=$SkipEXO, SkipPbiActivity=$SkipPbiActivity, VerboseLog=$VerboseLog"
  
- Write-Host "`nM365 License Optimization Audit" -ForegroundColor Cyan
+-Write-Host "`nM365 License Optimization Audit" -ForegroundColor Cyan
++Write-Host "`nM365 License Optimization Assessment" -ForegroundColor Cyan
 -Write-Host "===========================================" -ForegroundColor DarkGray
 +Write-Verbose -Message "==========================================="
  
@@ -313,7 +314,8 @@
  
 -Write-Host "`n===========================================" -ForegroundColor DarkGray
 +Write-Verbose -Message "`n==========================================="
- Write-Host "  M365 License Optimization Audit complete" -ForegroundColor Green
+-Write-Host "  M365 License Optimization Audit complete" -ForegroundColor Green
++Write-Host "  M365 License Optimization Assessment complete" -ForegroundColor Green
 -Write-Host "  Tenant: $tenantDisplayName" -ForegroundColor White
 -Write-Host "  Users: $($userRows.Count) analyzed ($licensedCount licensed)" -ForegroundColor White
 -Write-Host "  Potential savings: $([char]0x20AC)$([math]::Round($totalSavings, 2).ToString('N2'))/yr" -ForegroundColor Yellow
@@ -734,6 +736,11 @@
          if ($trendTempFile) { Remove-Item $trendTempFile -Force -ErrorAction SilentlyContinue }
 --- a/modules/Helpers.psm1
 +++ b/modules/Helpers.psm1
+@@ -186,3 +186,3 @@
+     Write-Log "==============================================================="
+-    Write-Log "M365 License Optimization Audit"
++    Write-Log "M365 License Optimization Assessment"
+     Write-Log "==============================================================="
 @@ -380,7 +380,7 @@
          Invoke-GraphWithRetry -Method GET -Uri $uri -OutputFilePath $tempFile
          $data = Import-CsvStripBom -Path $tempFile

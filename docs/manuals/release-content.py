@@ -42,7 +42,7 @@ New releases require `LOA-Licence.key` beside the EXE. The public endpoint and v
 
 ### Your console changes persist
 
-The maintained adaptations keep the quieter output, meaningful stages, warnings and final paths. The generic heartbeat appears every **60 seconds**. Audit-log collection defaults to **30 minutes**, with `-AuditLogWaitMinutes 60` documented in the operating guide. Redirected Unicode output is explicitly UTF-8.
+The maintained adaptations keep the quieter output, meaningful stages, warnings and final paths. The generic heartbeat appears every **3 minutes**. Audit-log collection defaults to **90 minutes** and finishes earlier when its searches are complete. The operating guide documents `-AuditLogWaitMinutes` for an explicit limit. Redirected Unicode output is explicitly UTF-8.
 
 ### Allow the checks to finish
 

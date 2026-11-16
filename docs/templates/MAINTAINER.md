@@ -30,7 +30,7 @@ The installed PowerShell 7 process receives length-framed metadata and the decry
 
 PowerShell logging, AMSI, execution controls and endpoint security are not disabled. In-memory source is still recoverable by someone with sufficient access; script-block logging, paging and crash dumps can retain it. This change removes plaintext temporary-script extraction; it is not a guarantee against reverse engineering or a guarantee that Windows never writes process memory to disk.
 
-The readable app-registration script remains public. Microsoft-installed PowerShell modules are not bundled or changed; external modules may maintain their own normal caches/temporary files. Runtime folders are removed after the child exits. Double-click console retention and 60-second liveness messages are preserved. Ctrl+C remains handled by the console processes.
+The readable app-registration script remains public. Microsoft-installed PowerShell modules are not bundled or changed; external modules may maintain their own normal caches/temporary files. Runtime folders are removed after the child exits. Double-click console retention and three-minute liveness messages are preserved. Ctrl+C remains handled by the console processes.
 
 ## Rebuild and verify
 
@@ -117,7 +117,7 @@ The currently installed Secure edition, customer audit packages, connection file
 
 The command uses Git, Python 3.12 or newer with cryptography/markdown-it-py/psutil, .NET 10 and the native Windows C++ toolchain, Node.js for report-script checks, and the PowerShell modules pinned by the selected main commit. It checks prerequisites and reports missing modules; it does not install system-wide dependencies. The build installs the exact source-declared `docx` test dependency inside its own isolated source checkout with npm lifecycle scripts disabled, verifies that it loads, and runs the Node report tests. It does not modify the main checkout or a shared node_modules folder. Native compilation may use NuGet. All audit verification uses offline/synthetic inputs and does not connect to a tenant. Intentional optional Word/Node document tests and the host-dependent symbolic-link test are recorded by exact suite/name policy in private reviewed-skips.json; arbitrary skipped tests block release.
 
-New LOA versions carry `packaging/loa-runtime-contract.json` and a source-owned runtime exporter. The contract declares the runtime files, test-module versions and supported Standard/Secure behavior. Adding unrelated documentation or developer tools does not change the payload. The Secure profile retains the 30-minute audit-log default and the concise console messages; the launcher retains its 60-second progress message.
+New LOA versions carry `packaging/loa-runtime-contract.json` and a source-owned runtime exporter. The contract declares the runtime files, test-module versions and supported Standard/Secure behavior. Adding unrelated documentation or developer tools does not change the payload. The Secure profile retains the 90-minute audit-log default and the concise console messages; the launcher retains its three-minute progress message.
 
 The Build Manager shows **Secure compatibility separately from test evidence**. Refreshing keeps the selected source commit. If that commit disappears from the list, selection clears with an explanation; it does not silently choose an older release. Package creation checks compatibility again before contacting the key service. A compatible contract still has to pass the full source, native and report checks before publication.
 

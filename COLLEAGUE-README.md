@@ -113,21 +113,21 @@ Sign in to Windows as the account used for the certificate import. In **File Exp
 A console window opens and the normal **90-day audit starts automatically**. You do not need to open PowerShell or type a run command. PowerShell 7 and the modules from [Prerequisites](#prerequisites) must already be installed.
 
 - Confirm that the **connected tenant** shown in the console is the intended customer. If it is wrong, stop with **Ctrl+C** and obtain the correct customer connection package before restarting.
-- Leave the window open until the audit completes. The console shows audit stages and report downloads; during longer operations, an elapsed-time message appears every **60 seconds**.
-- Audit-log collection normally waits for results for **up to 30 minutes**; a request already in progress can take longer. Allow it to finish and review any warnings about incomplete collection.
+- Leave the window open until the audit completes. The console shows audit stages and report downloads; during longer operations, an elapsed-time message appears every **3 minutes**.
+- Audit-log collection normally waits for results for **up to 90 minutes** and finishes earlier when the searches are complete; a request already in progress can take longer. Allow it to finish and review any warnings about incomplete collection.
 - Follow any action requested by a warning or error. If help is needed, provide the message and the run's log from `working` to the person who supplied the tool.
 
 The console window **stays open after the audit finishes or reports an error**, so you can read the messages and report location. When you are done, close it with the **X**, or press **Enter** at **“Press Enter to close this window.”**
 
-### Optional: allow 60 minutes for audit-log collection
+### Optional: change the audit-log wait limit
 
-If audit-log collection needs more time, start the audit with a **60-minute wait limit**. Open **PowerShell 7**, change to the customer's folder containing `M365-LOA.exe`, and run:
+The default is **90 minutes**. To use a shorter wait, for example **30 minutes**, start a new audit with an explicit limit. Open **PowerShell 7**, change to the customer's folder containing `M365-LOA.exe`, and run:
 
 ```powershell
-.\M365-LOA.exe -AuditLogWaitMinutes 60
+.\M365-LOA.exe -AuditLogWaitMinutes 30
 ```
 
-This starts a new audit with the normal **90-day reporting period** and allows the audit-log collection stage up to **60 minutes**. It does not extend an audit that is already running. Double-clicking the EXE continues to use the default **30-minute** limit.
+This starts a new audit with the normal **90-day reporting period** and allows the audit-log collection stage up to **30 minutes**. It does not extend an audit that is already running. Double-clicking the EXE continues to use the default **90-minute** limit.
 
 `-AuditLogWaitMinutes` accepts a whole number from **1 to 180**. The limit applies to the audit-log collection stage, not the entire audit. No new audit-log request starts after the limit; a request already in progress can finish later. A longer wait does not guarantee complete collection, so review any warnings before sharing the reports.
 
