@@ -120,7 +120,7 @@ To include deleted IDs in your list:
 & 'D:\M365-LOA-Secure-Build\licence-service\Manage-LoaLicence.ps1' -Action List -IncludeDeleted
 ```
 
-Old private key files, issue records, receipts and ZIPs are retained as historical files; they do not restore the deleted server record. Receipts and issue records describe their creation time, so use the server-backed List command for current status and expiry. Packaging that company again can issue a new key because the deleted one is no longer in the live list; older ZIPs containing the deleted key remain unusable for new audits.
+Delete removes the local key and its issue record after the service archives the revoked licence. Package receipts and previously created ZIPs remain available. Use List for current status and expiry. Packaging that company again can issue a new key because the deleted one is no longer in the live list; older ZIPs containing the deleted key remain unusable for new audits.
 
 
 ## Test the EXE without an audit

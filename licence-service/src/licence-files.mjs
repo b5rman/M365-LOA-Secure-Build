@@ -1,7 +1,7 @@
 import {closeSync, lstatSync, mkdirSync, openSync, readFileSync, rmSync, rmdirSync, writeFileSync} from 'node:fs';
 import {dirname, join, resolve} from 'node:path';
 
-function rejectLinks(path) {
+export function rejectLinks(path) {
   for (let entry = resolve(path); ; entry = dirname(entry)) {
     if (lstatSync(entry, {throwIfNoEntry:false})?.isSymbolicLink()) {
       throw Error('Refusing to clean a linked package path.');
@@ -52,6 +52,9 @@ export function removeLicenceFiles(directory, id, environment) {
     const stat=lstatSync(path,{throwIfNoEntry:false});
     if (stat && !stat.isFile()) throw Error('Refusing to delete a linked licence file.');
   }
+  if (lstatSync(key,{throwIfNoEntry:false}) && !lstatSync(meta,{throwIfNoEntry:false})) {
+    throw Error('Missing licence metadata. Confirm key ownership before cleanup.');
+  }
   if (lstatSync(meta,{throwIfNoEntry:false})) {
     const saved=JSON.parse(readFileSync(meta,'utf8'));
     if (saved.id!==id || saved.environment!==environment) throw Error('Licence metadata mismatch.');
@@ -95,7 +98,8 @@ export function publishIssuedLicence(directory, licence, query, environment='rem
 export function rollbackFreshLicence(id, query, directory) {
   const rows=lookup(query,statusSql(id,'revoked'));
   if(rows.length!==1 || rows[0].id!==id || rows[0].status!=='revoked') throw Error('Revocation unconfirmed.');
-  removeLicenceFiles(directory,id,'remote');
+  // Retire the unpublished issuance before removing its only reusable key.
+  deleteLicence(directory,id,query,'remote');
 }
 
 export function deleteLicence(directory,id,query,environment) {

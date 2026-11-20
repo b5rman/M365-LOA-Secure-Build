@@ -46,19 +46,18 @@ try{
  const receipt={...prepared,createdUtc:new Date().toISOString(),keyIncluded:true,keyReused:!fresh,nativeLicenceCheck:'passed',tenantAuditRun:false};
  delete receipt.pendingZip;delete receipt.verificationExe;delete receipt.verificationKey;
  writeFileSync(join(folder,'RECEIPT.json'),JSON.stringify(receipt,null,2),{flag:'wx'});
+ removePackageVerification(folder,packages);
+ rmSync(requestFile,{force:true});requestFile=null;
  renameSync(prepared.pendingZip,prepared.zip);published=true;
  return receipt;
 }catch(error){
- if(fresh&&!published){try{rollbackFreshLicence(fresh.id,database,privateRoot);console.error('Newly issued key revoked after packaging failure: '+fresh.id);}catch{console.error('Could not confirm automatic revocation. Check licence ID '+fresh.id+' before retrying.');}}
+ if(fresh&&!published){try{rollbackFreshLicence(fresh.id,database,privateRoot);console.error('Unpublished licence archived after packaging failure: '+fresh.id);}catch{console.error('Could not finish licence cleanup. Check licence ID '+fresh.id+' before retrying.');}}
  throw error;
 }finally{
  try {
    if(requestFile) rmSync(requestFile,{force:true});
  } finally {
-   if(folder){
-     if(published) removePackageVerification(folder,packages);
-     else discardUnpublishedPackage(folder,packages);
-   }
+   if(folder && !published) discardUnpublishedPackage(folder,packages);
  }
 }
 }

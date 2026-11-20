@@ -73,17 +73,36 @@ test('archived delete retries local cleanup and linked metadata never deletes a 
   assert.throws(()=>removeLicenceFiles(directory,licence.id,'remote'),/linked/);
   assert.ok(existsSync(key));
   unlinkSync(meta);
+  assert.throws(()=>removeLicenceFiles(directory,licence.id,'local'),/ownership/);
+  assert.ok(existsSync(key));
+  writeFileSync(meta,JSON.stringify({id:licence.id,environment:'remote'}));
   deleteLicence(directory,licence.id,sql=>[{results:sql.startsWith('SELECT')?[{id:licence.id,status:'deleted'}]:[]}],'remote');
   assert.equal(existsSync(key),false);
 });
-test('confirmed rollback removes files of the freshly issued key',t=>{
+test('rollback archives the failed issuance and allows packaging the same company again',t=>{
   const {directory,licence}=privateFixture(t);
-  publishIssuedLicence(directory,licence,()=>[]);
-  rollbackFreshLicence(licence.id,()=>[{results:[{id:licence.id,status:'revoked'}]}],directory);
+  const db=new DatabaseSync(':memory:'); t.after(()=>db.close()); db.exec(schema);
+  const query=sql=>sql.split(';').filter(statement=>statement.trim()).map(statement=>({
+    results:db.prepare(statement).all()
+  }));
+  publishIssuedLicence(directory,licence,query);
+  rollbackFreshLicence(licence.id,query,directory);
   assert.deepEqual(readdirSync(directory),[]);
+  assert.equal(db.prepare('SELECT id FROM deleted_licences').get().id,licence.id);
+  assert.equal(db.prepare('SELECT count(*) AS n FROM licences').get().n,0);
+  const replacement=newLicence(licence.label);
+  publishIssuedLicence(directory,replacement,query);
+  assert.equal(db.prepare('SELECT id FROM licences WHERE label=?').get(licence.label).id,replacement.id);
 });
 
-import {isD1ConstraintRejection} from '../src/local-tools.mjs';
+import {privateDir,isD1ConstraintRejection} from '../src/local-tools.mjs';
+test('private directory preparation rejects a junction before creating children or changing permissions',t=>{
+  const {directory}=privateFixture(t);
+  const alias=join(directory,'alias');
+  symlinkSync(directory,alias,'junction');
+  assert.throws(()=>privateDir(join(alias,'child')),/linked/);
+  assert.equal(existsSync(join(directory,'child')),false);
+});
 test('Wrangler structured constraint rejection is distinct from unavailable database',()=>{
   assert.equal(isD1ConstraintRejection(JSON.stringify({error:{text:'UNIQUE constraint failed: fixture.n: SQLITE_CONSTRAINT (extended: SQLITE_CONSTRAINT_UNIQUE)'}})),true);
   for(const output of ['', 'connection closed', JSON.stringify({error:{text:'timeout'}})]) assert.equal(isD1ConstraintRejection(output),false);

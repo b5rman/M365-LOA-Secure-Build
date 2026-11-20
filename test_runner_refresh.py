@@ -78,11 +78,18 @@ Set-Content -LiteralPath $list -Value '{}'
 ExpectFailure {Get-RunnerProtectedRoots $state}
 Remove-Item -LiteralPath $list
 $moduleInfo=Get-Module RunnerIsolation
-foreach($bad in @('relative','C:\','C:\Windows','C:\GitHub-Runners\work','C:\ProgramData','\\host\share',(Join-Path $root 'missing'))){
+foreach($bad in @('relative','C:\','C:\Windows','C:\GitHub-Runners\work','C:\ProgramData','C:\Program Files\PowerShell\7',$PSHOME,'\\host\share',(Join-Path $root 'missing'))){
     ExpectFailure {& $moduleInfo {param($s,$p) Update-RunnerProtectedRoots $s @($p)} $state $bad}
 }
 $update=Join-Path (Split-Path $module) 'Update-RunnerIsolation.ps1'
 ExpectFailure {& $update -UseExistingRunner -AdditionalRoot $alt.FullName}
+$established=Join-Path $state 'private-roots-established'
+Set-Content -LiteralPath $established -Value '1'
+ExpectFailure {Get-RunnerProtectedRoots $state}
+Remove-Item -LiteralPath $established
+Set-Content -LiteralPath $list -Value '["D:\\missing-synthetic-45965"]'
+ExpectFailure {Get-RunnerProtectedRoots $state -VerifyDirectories}
+Remove-Item -LiteralPath $list
 if([Security.Principal.WindowsIdentity]::GetCurrent().User.Value -eq 'S-1-5-20'){return}
 $alias=Join-Path $root 'alias'
 New-Item -ItemType Junction -Path $alias -Target $alt|Out-Null
