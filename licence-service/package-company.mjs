@@ -3,7 +3,7 @@ import {readFileSync,writeFileSync,statSync,mkdirSync,renameSync,rmSync} from 'n
 import {join,resolve} from 'node:path';
 import {randomUUID,createHash} from 'node:crypto';
 import {root,privateDir,query} from './src/local-tools.mjs';
-import {newLicence,issueSql,statusSql} from './src/admin-core.mjs';
+import {newLicence,issueSql,statusSql,licenceByIdSql} from './src/admin-core.mjs';
 import {chooseLicence,parsePackageOptions,inspectionArgs} from './src/company-selection.mjs';
 import {fileURLToPath} from 'node:url';
 import {discardUnpublishedPackage,removePackageVerification} from './src/licence-files.mjs';
@@ -42,7 +42,7 @@ try{
  if(check.error)throw check.error;
  if(check.status!==0||!check.stdout.includes('Licence valid. No audit was started.'))throw Error('Packaged EXE rejected the company key: '+check.stderr.trim());
  // Refresh status immediately before publication so a concurrently revoked key is not knowingly delivered.
- const latest=database(`SELECT id,label,status,key_hash,expires_at FROM licences WHERE id='${selected.id}';`).flatMap(x=>x.results||[]);
+ const latest=database(licenceByIdSql(selected.id)).flatMap(x=>x.results||[]);
  chooseLicence(company,latest,selected.id,null);
  if(createHash('sha256').update(readFileSync(prepared.pendingZip)).digest('hex')!==prepared.zipSha256)throw Error('Staged ZIP changed during verification.');
  const receipt={...prepared,createdUtc:new Date().toISOString(),keyIncluded:true,keyReused:!fresh,nativeLicenceCheck:'passed',tenantAuditRun:false};

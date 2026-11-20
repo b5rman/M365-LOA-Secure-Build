@@ -23,3 +23,14 @@ INSERT INTO licence_events(licence_id,action,occurred_at) SELECT id,${quote('exp
 SELECT id,label,status,expires_at FROM licences WHERE id=${quote(id)};`;
 }
 export function deleteSql(id){assertId(id);return `DELETE FROM licences WHERE id=${quote(id)} AND status='revoked' RETURNING id,label,'deleted' AS status;`;}
+
+export function licenceByIdSql(id) {
+  assertId(id);
+  return `SELECT id,label,status,key_hash,expires_at FROM licences WHERE id=${quote(id)};`;
+}
+
+export function setExpiryUnixSql(id, unix) {
+  assertId(id);
+  if (!Number.isSafeInteger(unix) || unix < 0) throw Error('Expected non-negative Unix seconds.');
+  return `UPDATE licences SET expires_at=${unix} WHERE id=${quote(id)};`;
+}
