@@ -1,5 +1,7 @@
 # Default deny: only explicitly reviewed source files belong in this repository.
 *
+!/.cursor/
+!/.cursor/BUGBOT.md
 !/.githooks/
 !/cancel-check/
 !/docs/
