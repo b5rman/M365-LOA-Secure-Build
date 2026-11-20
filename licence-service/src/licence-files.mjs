@@ -43,7 +43,7 @@ function lookup(query, sql) {
   return query(sql).flatMap(statement => statement.results || []);
 }
 
-export function removeLicenceFiles(directory, id, environment) {
+function checkedLicencePaths(directory, id, environment) {
   assertId(id);
   rejectLinks(directory);
   const key = join(directory,id+'.key');
@@ -59,8 +59,11 @@ export function removeLicenceFiles(directory, id, environment) {
     const saved=JSON.parse(readFileSync(meta,'utf8'));
     if (saved.id!==id || saved.environment!==environment) throw Error('Licence metadata mismatch.');
   }
-  rmSync(key,{force:true});
-  rmSync(meta,{force:true});
+  return [key,meta];
+}
+
+export function removeLicenceFiles(directory,id,environment) {
+  for(const path of checkedLicencePaths(directory,id,environment)) rmSync(path,{force:true});
 }
 
 export function publishIssuedLicence(directory, licence, query, environment='remote') {
@@ -103,6 +106,7 @@ export function rollbackFreshLicence(id, query, directory) {
 }
 
 export function deleteLicence(directory,id,query,environment) {
+  checkedLicencePaths(directory,id,environment);
   const rows=lookup(query,deleteSql(id));
   // A previous delete may have committed before the local files could be removed.
   const archived=rows.length ? rows : lookup(query,deletedLicenceByIdSql(id));

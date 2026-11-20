@@ -74,6 +74,7 @@ test('archived delete retries local cleanup and linked metadata never deletes a 
   assert.ok(existsSync(key));
   unlinkSync(meta);
   assert.throws(()=>removeLicenceFiles(directory,licence.id,'local'),/ownership/);
+  assert.throws(()=>deleteLicence(directory,licence.id,()=>assert.fail('unexpected database delete'),'remote'),/ownership/);
   assert.ok(existsSync(key));
   writeFileSync(meta,JSON.stringify({id:licence.id,environment:'remote'}));
   deleteLicence(directory,licence.id,sql=>[{results:sql.startsWith('SELECT')?[{id:licence.id,status:'deleted'}]:[]}],'remote');

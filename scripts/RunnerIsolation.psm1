@@ -292,6 +292,9 @@ function Invoke-ExistingRunnerProbeRefresh {
         $destination=Join-Path $stateRoot 'isolation-probes.json'
         Publish-RunnerProbeManifest -Candidate $candidate -Result $result -Destination $destination
         Set-Content -LiteralPath (Join-Path $stateRoot 'manifest-established') -Value '1' -Encoding utf8
+        if(Test-Path -LiteralPath (Join-Path $stateRoot 'private-roots.json')){
+            [IO.File]::WriteAllText((Join-Path $stateRoot 'private-roots-established'),'1')
+        }
         [IO.File]::Delete((Join-Path $stateRoot 'root-change.pending'))
         Remove-Item -LiteralPath $marker -ErrorAction Stop
         [pscustomobject]@{probeCount=$paths.Count;manifest=$destination;verified=$true;requestId=$requestId}

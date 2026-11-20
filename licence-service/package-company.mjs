@@ -1,6 +1,6 @@
 import {spawnSync} from 'node:child_process';
-import {readFileSync,writeFileSync,statSync,renameSync,rmSync} from 'node:fs';
-import {join,resolve} from 'node:path';
+import {readFileSync,writeFileSync,statSync,realpathSync,renameSync,rmSync} from 'node:fs';
+import {join} from 'node:path';
 import {randomUUID,createHash} from 'node:crypto';
 import {root,privateDir,query} from './src/local-tools.mjs';
 import {newLicence,licenceByIdSql} from './src/admin-core.mjs';
@@ -77,7 +77,7 @@ try {
  }
 }
 }
-if(process.argv[1] && resolve(process.argv[1])===fileURLToPath(import.meta.url)){
+if(process.argv[1] && realpathSync.native(process.argv[1])===realpathSync.native(fileURLToPath(import.meta.url))){
   try {console.log(JSON.stringify(packageCompany(process.argv.slice(2)),null,2));}
   catch(error){console.error(error.message);process.exitCode=1;}
 }
