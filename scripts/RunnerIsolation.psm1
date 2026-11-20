@@ -21,7 +21,7 @@ function Resolve-RunnerAdditionalRoot {
     }
     $full=[IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetFullPath($Path))
     if($full -eq [IO.Path]::GetPathRoot($full)){throw 'Cannot protect a drive root.'}
-    foreach($excluded in @('C:\Windows','C:\GitHub-Runners','C:\ProgramData',$env:SystemRoot,$env:ProgramData,$env:ProgramFiles,${env:ProgramFiles(x86)},$PSHOME,'C:\Program Files','C:\Program Files (x86)')){
+    foreach($excluded in @('C:\Windows','C:\GitHub-Runners','C:\ProgramData',$env:SystemRoot,$env:ProgramData,$env:ProgramFiles,${env:ProgramFiles(x86)},$PSHOME,'C:\Program Files','C:\Program Files (x86)','C:\Python314')){
         if($excluded -and ($full -eq $excluded -or $full.StartsWith($excluded+'\',[StringComparison]::OrdinalIgnoreCase) -or $excluded.StartsWith($full+'\',[StringComparison]::OrdinalIgnoreCase))){
             throw 'Cannot protect a system or runner directory.'
         }
@@ -86,9 +86,11 @@ function Update-RunnerProtectedRoots {
             $pending=Join-Path $StateRoot 'root-change.pending'
             Assert-RunnerPathUnlinked $pending
             [IO.File]::WriteAllText($pending,'Root list requires verification')
-            [IO.File]::WriteAllText((Join-Path $StateRoot 'private-roots-established'),'1')
             [IO.File]::Move($tmp,(Join-Path $StateRoot 'private-roots.json'),$true)
         }finally{if([IO.File]::Exists($tmp)){[IO.File]::Delete($tmp)}}
+    }
+    if(Test-Path -LiteralPath (Join-Path $StateRoot 'private-roots.json')){
+        [IO.File]::WriteAllText((Join-Path $StateRoot 'private-roots-established'),'1')
     }
     $roots
 }
@@ -189,12 +191,12 @@ function Invoke-RunnerProbeRefresh {
     $lock=[IO.File]::Open($lockPath,'OpenOrCreate','ReadWrite','None')
     $stage=$null;$taskName=$null
     try {
+        $roots=@(Update-RunnerProtectedRoots $stateRoot $AdditionalRoot)
         # The exclusive lock excludes active refreshes. Supersede a stale request
         # while keeping ordinary jobs blocked until publication succeeds.
         $marker=Join-Path $stateRoot 'refresh.pending'
         Assert-RunnerPathUnlinked $marker
         [IO.File]::WriteAllText($marker,'administrator refresh')
-        $roots=@(Update-RunnerProtectedRoots $stateRoot $AdditionalRoot)
         Add-RunnerPrivateRootDenial $roots
         $paths=@(Get-RunnerProbePaths -PrivateRoots $roots)
         if($paths.Count -eq 0){throw 'No sensitive paths discovered; the previous manifest is unchanged.'}

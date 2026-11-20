@@ -85,7 +85,7 @@ Keep the runner service running for this option. GitHub CLI must be signed in as
 
 An incomplete or failed refresh leaves the old list intact and blocks normal checks with an incomplete-refresh message. Inspect the manual verification job in GitHub Actions and retry this same command after correcting the reported problem. The next attempt uses a new request ID. Do not remove the pending marker or edit the file list by hand. If the runner is offline or busy, the command stops before starting a refresh; retry when it is available. This option does not create a scheduled task, reinstall the service or change private-file permissions.
 
-The administrator method below remains available for first installation or maintenance when the existing runner cannot be used. A pending existing-runner refresh must be completed through the same option before switching methods.
+The administrator method below remains available for first installation or maintenance when the existing runner cannot be used. After an unsuccessful runner refresh has ended, the administrator refresh can repair permissions and supersede its pending request. Normal checks resume once the new list passes verification.
 
 ### Refresh runner isolation after workspace changes
 

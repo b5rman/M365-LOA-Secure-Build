@@ -41,6 +41,11 @@ test('failed native check discards only the failed delivery and preserves the re
   const calls=[];
   const database=sql=>{calls.push(sql);return [{results:[issued]}]};
   function archive(args){
+    if(args[0]==='prepare'){
+      assert.throws(()=>packageCompany(['--company','Easi'],{
+        database:()=>assert.fail('overlapping package read licences'),getPrivateDir:()=>root,archive:()=>({})
+      }),/package is in progress/);
+    }
     if(args[0]==='inspect') return {sourceZip:'fixture.zip',sourceZipSha256:'hash'};
     const {output}=JSON.parse(readFileSync(args[2]));
     writeFileSync(join(output,'package.pending.zip'),key);

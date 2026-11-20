@@ -78,7 +78,7 @@ Set-Content -LiteralPath $list -Value '{}'
 ExpectFailure {Get-RunnerProtectedRoots $state}
 Remove-Item -LiteralPath $list
 $moduleInfo=Get-Module RunnerIsolation
-foreach($bad in @('relative','C:\','C:\Windows','C:\GitHub-Runners\work','C:\ProgramData','C:\Program Files\PowerShell\7',$PSHOME,'\\host\share',(Join-Path $root 'missing'))){
+foreach($bad in @('relative','C:\','C:\Windows','C:\GitHub-Runners\work','C:\ProgramData','C:\Program Files\PowerShell\7',$PSHOME,'C:\Python314','\\host\share',(Join-Path $root 'missing'))){
     ExpectFailure {& $moduleInfo {param($s,$p) Update-RunnerProtectedRoots $s @($p)} $state $bad}
 }
 $update=Join-Path (Split-Path $module) 'Update-RunnerIsolation.ps1'
@@ -98,6 +98,9 @@ finally {[IO.Directory]::Delete($alias)}
 $protected=@(& $moduleInfo {param($s,$p) Update-RunnerProtectedRoots $s @($p,$p)} $state $alt.FullName)
 ExpectFailure {Assert-RunnerRefreshReady $state}
 if($protected.Count -ne 5){throw 'Root persistence failed'}
+Remove-Item -LiteralPath $established
+& $moduleInfo {param($s) Update-RunnerProtectedRoots $s @()} $state | Out-Null
+if(-not (Test-Path -LiteralPath $established)){throw 'Retry did not establish saved roots'}
 $added=@(Get-RunnerProtectedRoots $state -VerifyDirectories|Where-Object {$_ -notin (Get-RunnerDefaultRoots)})
 $acl=Get-Acl -LiteralPath $file
 $acl.SetAccessRuleProtection($true,$true)
