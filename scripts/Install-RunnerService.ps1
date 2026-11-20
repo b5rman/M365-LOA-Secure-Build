@@ -76,13 +76,11 @@ try {
     $inherit=[Security.AccessControl.InheritanceFlags]'ContainerInherit, ObjectInherit'
     Import-Module (Join-Path $PSScriptRoot 'RunnerIsolation.psm1') -Force
     $aclFailures=0
-    foreach($privateRoot in @('D:\M365-LOA-Secure-Build','D:\M365-LOA-v2','D:\M365-LOA-Secure','D:\M365-LOA-Colleagues')){
+    $roots=@(Get-RunnerDefaultRoots)
+    Add-RunnerPrivateRootDenial $roots
+    foreach($privateRoot in $roots){
         if(-not(Test-Path -LiteralPath $privateRoot)){continue}
         if((Get-Item -LiteralPath $privateRoot).Attributes -band [IO.FileAttributes]::ReparsePoint){throw "Private path is a link: $privateRoot"}
-        Write-Output "Restricting operational workspace: $privateRoot"
-        $acl=Get-Acl -LiteralPath $privateRoot
-        $acl.SetAccessRule([Security.AccessControl.FileSystemAccessRule]::new($serviceSid,'FullControl',$inherit,'None','Deny'))
-        Set-Acl -LiteralPath $privateRoot -AclObject $acl
         # Protect sensitive descendants explicitly, including files with protected ACLs.
         $sensitive=@(Get-RunnerProbePaths -PrivateRoots @($privateRoot) | ForEach-Object { Get-Item -LiteralPath $_ -Force })
         foreach($file in $sensitive){

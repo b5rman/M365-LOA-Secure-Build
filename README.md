@@ -85,7 +85,7 @@ Keep the runner service running for this option. GitHub CLI must be signed in as
 
 An incomplete or failed refresh leaves the old list intact and blocks normal checks with an incomplete-refresh message. Inspect the manual verification job in GitHub Actions and retry this same command after correcting the reported problem. The next attempt uses a new request ID. Do not remove the pending marker or edit the file list by hand. If the runner is offline or busy, the command stops before starting a refresh; retry when it is available. This option does not create a scheduled task, reinstall the service or change private-file permissions.
 
-The administrator method below remains available for first installation or maintenance when the existing runner cannot be used. A pending existing-runner refresh must be completed through the same option before switching methods.
+The administrator method below remains available for first installation or maintenance when the existing runner cannot be used. After an unsuccessful runner refresh has ended, the administrator refresh can repair permissions and supersede its pending request. Normal checks resume once the new list passes verification.
 
 ### Refresh runner isolation after workspace changes
 
@@ -104,6 +104,8 @@ Start-Service -Name 'actions.runner.b5rman-M365-LOA-Secure-Build.DESKTOP-LOA-Sec
 ```
 
 The refresh discovers the current sensitive files, rejects links except dependency-directory aliases (`node_modules`) within the same protected root, and uses a temporary Network Service task to verify that each file cannot be opened for reading or writing. It does not read file contents or loosen workspace permissions. Only a successful verification replaces `C:\ProgramData\M365-LOA-Secure-Runner\isolation-probes.json`; a failed refresh preserves the previous list. That directory permits the runner to read the list but not change it. The task and temporary files are removed afterwards.
+
+The administrator refresh applies the Network Service deny to the four build workspaces that exist. It preserves existing denies. For an alternate release directory, run the administrator refresh with `-AdditionalRoot 'E:\LOA-Releases'`. Both refresh modes then verify sensitive files there. The unelevated `-UseExistingRunner` refresh cannot add directories or change their permissions. If a registered directory is renamed or removed, restore the directory and its contents at the registered path and run the administrator refresh again. Register any new destination before moving release files there, and keep the old registered directory present.
 
 If a refresh fails, keep the runner stopped until a refresh succeeds; then restart it with the command above. Inspect the reported permissions or linked path before retrying. Do not rerun the installation command, edit the probe list by hand, or relax the deny rules. Existing installations temporarily use the old list until the first successful refresh; the GitHub job prints a migration warning in that case. New installations use the protected list immediately. Successful refresh records that migration is complete; if the protected manifest is later missing, checks fail instead of returning to the old list.
 

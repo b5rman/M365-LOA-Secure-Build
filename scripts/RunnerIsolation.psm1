@@ -11,8 +11,91 @@ function Assert-RunnerPathUnlinked {
         if($parent -eq $current){break};$current=$parent
     }
 }
+function Get-RunnerDefaultRoots {
+    @('D:\M365-LOA-Secure-Build','D:\M365-LOA-v2','D:\M365-LOA-Secure','D:\M365-LOA-Colleagues')
+}
+function Resolve-RunnerAdditionalRoot {
+    param([string]$Path,[switch]$VerifyDirectory)
+    if($Path -notmatch '^[A-Za-z]:[\\/]' -or $Path.Substring(2) -match '[:~*?"<>|]' -or $Path -match '[ .]([\\/]|$)'){
+        throw 'Supply a full, unambiguous local directory path.'
+    }
+    $full=[IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetFullPath($Path))
+    if($full -eq [IO.Path]::GetPathRoot($full)){throw 'Cannot protect a drive root.'}
+    foreach($excluded in @('C:\Windows','C:\GitHub-Runners','C:\ProgramData',$env:SystemRoot,$env:ProgramData,$env:ProgramFiles,${env:ProgramFiles(x86)},$PSHOME,'C:\Program Files','C:\Program Files (x86)','C:\Python314')){
+        if($excluded -and ($full -eq $excluded -or $full.StartsWith($excluded+'\',[StringComparison]::OrdinalIgnoreCase) -or $excluded.StartsWith($full+'\',[StringComparison]::OrdinalIgnoreCase))){
+            throw 'Cannot protect a system or runner directory.'
+        }
+    }
+    if($VerifyDirectory){
+        Assert-RunnerPathUnlinked $full
+        if(-not (Get-Item -LiteralPath $full -Force -ErrorAction Stop).PSIsContainer){throw 'Expected an existing directory.'}
+    }
+    $full
+}
+function Get-RunnerProtectedRoots {
+    param([string]$StateRoot,[switch]$VerifyDirectories)
+    Get-RunnerDefaultRoots
+    $path=Join-Path $StateRoot 'private-roots.json'
+    Assert-RunnerPathUnlinked $path
+    try {$json=[IO.File]::ReadAllText($path)}
+    catch [IO.FileNotFoundException] {
+        if(Test-Path -LiteralPath (Join-Path $StateRoot 'private-roots-established')){throw 'Protected root list is missing. Restore it before refreshing.'}
+        return
+    }
+    catch [IO.DirectoryNotFoundException] {return}
+    $extra=ConvertFrom-Json -InputObject $json -NoEnumerate -ErrorAction Stop
+    if($extra -isnot [array]){throw 'Invalid protected roots list.'}
+    foreach($entry in $extra){
+        if($entry -isnot [string]){throw 'Invalid protected root entry.'}
+        Resolve-RunnerAdditionalRoot $entry -VerifyDirectory:$VerifyDirectories
+    }
+}
+function Add-RunnerPrivateRootDenial {
+    param([string[]]$PrivateRoots)
+    $sid=[Security.Principal.SecurityIdentifier]::new('S-1-5-20')
+    $inherit=[Security.AccessControl.InheritanceFlags]'ContainerInherit,ObjectInherit'
+    $rule=[Security.AccessControl.FileSystemAccessRule]::new($sid,'FullControl',$inherit,'None','Deny')
+    foreach($path in $PrivateRoots){
+        Assert-RunnerPathUnlinked $path
+        if($path -in (Get-RunnerDefaultRoots) -and -not(Test-Path -LiteralPath $path)){continue}
+        $acl=Get-Acl -LiteralPath $path -ErrorAction Stop
+        $match=$acl.GetAccessRules($true,$false,[Security.Principal.SecurityIdentifier]) | Where-Object {
+            $_.IdentityReference -eq $sid -and $_.AccessControlType -eq 'Deny' -and
+            $_.FileSystemRights -eq $rule.FileSystemRights -and $_.InheritanceFlags -eq $inherit -and $_.PropagationFlags -eq 'None'
+        }
+        if(-not $match){
+            $acl.AddAccessRule($rule)
+            Set-Acl -LiteralPath $path -AclObject $acl -ErrorAction Stop
+        }
+    }
+}
+function Update-RunnerProtectedRoots {
+    # Caller owns the refresh lock and has already validated the state directory.
+    param([string]$StateRoot,[string[]]$AdditionalRoot)
+    $roots=@(Get-RunnerProtectedRoots $StateRoot -VerifyDirectories)
+    $changed=$false
+    foreach($path in $AdditionalRoot){
+        $full=Resolve-RunnerAdditionalRoot $path -VerifyDirectory
+        if($full -notin $roots){$roots+=$full;$changed=$true}
+    }
+    if($changed){
+        $extra=@($roots|Where-Object {$_ -notin (Get-RunnerDefaultRoots)})
+        $tmp=Join-Path $StateRoot ('private-roots-'+[guid]::NewGuid().ToString('N')+'.tmp')
+        try {
+            [IO.File]::WriteAllText($tmp,(ConvertTo-Json -InputObject $extra))
+            $pending=Join-Path $StateRoot 'root-change.pending'
+            Assert-RunnerPathUnlinked $pending
+            [IO.File]::WriteAllText($pending,'Root list requires verification')
+            [IO.File]::Move($tmp,(Join-Path $StateRoot 'private-roots.json'),$true)
+        }finally{if([IO.File]::Exists($tmp)){[IO.File]::Delete($tmp)}}
+    }
+    if(Test-Path -LiteralPath (Join-Path $StateRoot 'private-roots.json')){
+        [IO.File]::WriteAllText((Join-Path $StateRoot 'private-roots-established'),'1')
+    }
+    $roots
+}
 function Get-RunnerProbePaths {
-    param([string[]]$PrivateRoots=@('D:\M365-LOA-Secure-Build','D:\M365-LOA-v2','D:\M365-LOA-Secure','D:\M365-LOA-Colleagues'))
+    param([string[]]$PrivateRoots=(Get-RunnerDefaultRoots))
     $found=[Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     foreach($root in $PrivateRoots){
         Assert-RunnerPathUnlinked $root
@@ -66,7 +149,10 @@ function Initialize-RunnerProbeState {
     return $stateRoot
 }
 function Assert-RunnerRefreshReady {
-    param([string]$StateRoot='C:\ProgramData\M365-LOA-Secure-Runner')
+    param([string]$StateRoot='C:\ProgramData\M365-LOA-Secure-Runner' )
+    if((Test-Path -LiteralPath (Join-Path $StateRoot 'root-change.pending'))){
+        throw 'Protected root verification is incomplete. Refresh runner isolation.'
+    }
     if(Test-Path -LiteralPath (Join-Path $StateRoot 'refresh.pending')){throw 'Runner isolation refresh is incomplete. Complete a successful refresh before running normal checks.'}
 }
 function Get-RunnerActiveManifest {
@@ -96,16 +182,23 @@ function Get-RunnerProbeRequest {
     [pscustomobject]@{Candidate=$candidate;Result=$result;ExpectedHead=$expectedHead}
 }
 function Invoke-RunnerProbeRefresh {
+    param([string[]]$AdditionalRoot)
     $identity=[Security.Principal.WindowsIdentity]::GetCurrent()
     if(-not([Security.Principal.WindowsPrincipal]::new($identity)).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)){throw 'Open PowerShell 7 as Administrator to refresh runner isolation.'}
     $stateRoot=Initialize-RunnerProbeState
     $serviceSid=[Security.Principal.SecurityIdentifier]::new('S-1-5-20')
-    Assert-RunnerRefreshReady -StateRoot $stateRoot
     $lockPath=Join-Path $stateRoot 'refresh.lock';Assert-RunnerPathUnlinked $lockPath
     $lock=[IO.File]::Open($lockPath,'OpenOrCreate','ReadWrite','None')
     $stage=$null;$taskName=$null
     try {
-        $paths=@(Get-RunnerProbePaths)
+        $roots=@(Update-RunnerProtectedRoots $stateRoot $AdditionalRoot)
+        # The exclusive lock excludes active refreshes. Supersede a stale request
+        # while keeping ordinary jobs blocked until publication succeeds.
+        $marker=Join-Path $stateRoot 'refresh.pending'
+        Assert-RunnerPathUnlinked $marker
+        [IO.File]::WriteAllText($marker,'administrator refresh')
+        Add-RunnerPrivateRootDenial $roots
+        $paths=@(Get-RunnerProbePaths -PrivateRoots $roots)
         if($paths.Count -eq 0){throw 'No sensitive paths discovered; the previous manifest is unchanged.'}
         $stage=Join-Path $stateRoot ('stage-'+[guid]::NewGuid().ToString('N'))
         New-Item -ItemType Directory -Path $stage -ErrorAction Stop | Out-Null
@@ -132,6 +225,8 @@ function Invoke-RunnerProbeRefresh {
         $destination=Join-Path $stateRoot 'isolation-probes.json'
         Publish-RunnerProbeManifest -Candidate $candidate -Result $result -Destination $destination
         Set-Content -LiteralPath (Join-Path $stateRoot 'manifest-established') -Value '1' -Encoding utf8
+        [IO.File]::Delete((Join-Path $stateRoot 'root-change.pending'))
+        [IO.File]::Delete($marker)
         [pscustomobject]@{probeCount=$paths.Count;manifest=$destination;verified=$true}
     }finally{
         if($taskName){
@@ -172,7 +267,8 @@ function Invoke-ExistingRunnerProbeRefresh {
         $requestId=[guid]::NewGuid().ToString('N')
         $marker=Join-Path $stateRoot 'refresh.pending';Assert-RunnerPathUnlinked $marker
         Set-Content -LiteralPath $marker -Value $requestId -Encoding utf8
-        $paths=@(Get-RunnerProbePaths)
+        $roots=@(Get-RunnerProtectedRoots $stateRoot -VerifyDirectories)
+        $paths=@(Get-RunnerProbePaths -PrivateRoots $roots)
         if($paths.Count -eq 0){throw 'No sensitive files discovered; refresh remains incomplete.'}
         $stage=Join-Path $stateRoot ('stage-'+$requestId)
         New-Item -ItemType Directory -Path $stage -ErrorAction Stop|Out-Null
@@ -196,6 +292,10 @@ function Invoke-ExistingRunnerProbeRefresh {
         $destination=Join-Path $stateRoot 'isolation-probes.json'
         Publish-RunnerProbeManifest -Candidate $candidate -Result $result -Destination $destination
         Set-Content -LiteralPath (Join-Path $stateRoot 'manifest-established') -Value '1' -Encoding utf8
+        if(Test-Path -LiteralPath (Join-Path $stateRoot 'private-roots.json')){
+            [IO.File]::WriteAllText((Join-Path $stateRoot 'private-roots-established'),'1')
+        }
+        [IO.File]::Delete((Join-Path $stateRoot 'root-change.pending'))
         Remove-Item -LiteralPath $marker -ErrorAction Stop
         [pscustomobject]@{probeCount=$paths.Count;manifest=$destination;verified=$true;requestId=$requestId}
     }finally{
@@ -205,4 +305,4 @@ function Invoke-ExistingRunnerProbeRefresh {
         $lock.Dispose()
     }
 }
-Export-ModuleMember -Function Get-RunnerProbePaths,Publish-RunnerProbeManifest,Invoke-RunnerProbeRefresh,Initialize-RunnerProbeState,Assert-RunnerRefreshReady,Get-RunnerActiveManifest,Get-RunnerProbeRequest,Invoke-ExistingRunnerProbeRefresh
+Export-ModuleMember -Function Get-RunnerDefaultRoots,Get-RunnerProtectedRoots,Add-RunnerPrivateRootDenial,Get-RunnerProbePaths,Publish-RunnerProbeManifest,Invoke-RunnerProbeRefresh,Initialize-RunnerProbeState,Assert-RunnerRefreshReady,Get-RunnerActiveManifest,Get-RunnerProbeRequest,Invoke-ExistingRunnerProbeRefresh

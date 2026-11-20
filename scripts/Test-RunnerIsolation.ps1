@@ -2,6 +2,7 @@
 [CmdletBinding()]
 param(
     [string]$ProbeManifest='C:\ProgramData\M365-LOA-Secure-Runner\isolation-probes.json',
+    [string]$StateRoot='C:\ProgramData\M365-LOA-Secure-Runner',
     [string]$ResultPath,
     [ValidatePattern('^[a-f0-9]{32}$')][string]$RequestId
 )
@@ -40,10 +41,10 @@ try {
         try { Get-ChildItem -LiteralPath $parent -Force -ErrorAction Stop | Select-Object -First 1 | Out-Null }
         catch { throw "Runner cannot list required parent directory: $parent. Review its access policy before installing." }
     }
-    foreach($privateRoot in @('D:\M365-LOA-Secure-Build','D:\M365-LOA-v2','D:\M365-LOA-Secure','D:\M365-LOA-Colleagues')){
+    foreach($privateRoot in (Get-RunnerProtectedRoots $StateRoot)){
         try { Get-ChildItem -LiteralPath $privateRoot -Force -ErrorAction Stop | Select-Object -First 1 | Out-Null }
         catch [System.UnauthorizedAccessException] { continue }
-        catch [System.Management.Automation.ItemNotFoundException] { continue }
+        catch [System.Management.Automation.ItemNotFoundException] { if($privateRoot -in (Get-RunnerDefaultRoots)){continue};throw }
         throw "Runner can access private workspace: $privateRoot"
     }
     if($RequestId -or $ProbeManifest -eq 'C:\ProgramData\M365-LOA-Secure-Runner\isolation-probes.json'){

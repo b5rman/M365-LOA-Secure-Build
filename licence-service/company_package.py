@@ -27,12 +27,16 @@ def read_base(source):
     if release.get('product')!='M365-LOA Secure' or release.get('licensing',{}).get('mode')!='online-every-audit' or not re.fullmatch(r'\d+\.\d+\.\d+',release.get('version','')):raise ValueError('Choose a completed licensed Secure release')
     return files,release,digest(raw)
 
-def prepare(source,out,company,licence_id,key,expires_at):
+def prepare(source,out,company,licence_id,key,expires_at,*,reserved=False):
     if not isinstance(company,str) or not company.strip() or len(company)>200 or any(ord(c)<32 or ord(c)==127 for c in company):raise ValueError('Invalid company name')
     if not re.fullmatch(r'loa_[a-f0-9]{64}',key):raise ValueError('Invalid licence key format')
     if str(uuid.UUID(licence_id))!=licence_id:raise ValueError('Invalid licence ID')
     files,release,source_hash=read_base(source)
-    out=Path(out);no_links(out);out.mkdir(parents=True,exist_ok=False)
+    out=Path(out);no_links(out)
+    if reserved:
+        if not out.is_dir() or any(out.iterdir()):raise ValueError('Reserved package directory must be empty')
+    else:
+        out.mkdir(parents=True,exist_ok=False)
     metadata={'company':company.strip(),'licenceId':licence_id,'expiresAt':expires_at,'createdUtc':datetime.datetime.now(datetime.timezone.utc).isoformat(),'sourceZipSha256':source_hash,'releaseVersion':release['version']}
     files['LOA-Licence.key']=(key+'\n').encode('utf-8')
     for name in ['README.md','INSTRUCTIONS.html']:
@@ -85,7 +89,7 @@ def main():
         key_path=Path(request['keyFile']);no_links(key_path)
         if key_path.stat().st_size>128:raise ValueError('Key file too large')
         key=key_path.read_text(encoding='utf-8-sig').strip()
-        print(json.dumps(prepare(request['sourceZip'],request['output'],request['company'],request['licenceId'],key,request['expiresAt'])))
+        print(json.dumps(prepare(request['sourceZip'],request['output'],request['company'],request['licenceId'],key,request['expiresAt'],reserved=request.get('reserved') is True)))
 if __name__=='__main__':
     try:main()
     except Exception as error:print(str(error),file=sys.stderr);sys.exit(1)
