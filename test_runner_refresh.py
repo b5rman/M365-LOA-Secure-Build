@@ -55,6 +55,57 @@ try {
 ''',encoding='utf-8')
             result=subprocess.run(['pwsh','-NoProfile','-File',str(harness),str(MODULE),scratch],capture_output=True,text=True)
             self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+    def test_alternate_roots_and_idempotent_directory_denial(self):
+        with tempfile.TemporaryDirectory(prefix='loa-root-policy-') as scratch:
+            root=Path(scratch).resolve()
+            harness=root/'test.ps1'
+            harness.write_text(r"""param($module,$root)
+$ErrorActionPreference='Stop'
+Import-Module $module -Force
+$state=New-Item -ItemType Directory (Join-Path $root 'state')
+$alt=New-Item -ItemType Directory (Join-Path $root 'additional')
+$file=Join-Path $alt 'fixture.key'
+Set-Content -LiteralPath $file -Value 'fixture'
+$list=Join-Path $state 'private-roots.json'
+if(@(Get-RunnerProtectedRoots $state).Count -ne 4){throw 'Unexpected defaults'}
+function ExpectFailure([scriptblock]$Action){
+    try {& $Action} catch {return}
+    throw 'Expected rejection'
+}
+Set-Content -LiteralPath $list -Value 'broken'
+ExpectFailure {Get-RunnerProtectedRoots $state}
+Set-Content -LiteralPath $list -Value '{}'
+ExpectFailure {Get-RunnerProtectedRoots $state}
+Remove-Item -LiteralPath $list
+$moduleInfo=Get-Module RunnerIsolation
+foreach($bad in @('relative','C:\','C:\Windows','C:\GitHub-Runners\work','C:\ProgramData','\\host\share',(Join-Path $root 'missing'))){
+    ExpectFailure {& $moduleInfo {param($s,$p) Update-RunnerProtectedRoots $s @($p)} $state $bad}
+}
+$update=Join-Path (Split-Path $module) 'Update-RunnerIsolation.ps1'
+ExpectFailure {& $update -UseExistingRunner -AdditionalRoot $alt.FullName}
+if([Security.Principal.WindowsIdentity]::GetCurrent().User.Value -eq 'S-1-5-20'){return}
+$alias=Join-Path $root 'alias'
+New-Item -ItemType Junction -Path $alias -Target $alt|Out-Null
+try {ExpectFailure {& $moduleInfo {param($s,$p) Update-RunnerProtectedRoots $s @($p)} $state $alias}}
+finally {[IO.Directory]::Delete($alias)}
+$protected=@(& $moduleInfo {param($s,$p) Update-RunnerProtectedRoots $s @($p,$p)} $state $alt.FullName)
+ExpectFailure {Assert-RunnerRefreshReady $state}
+if($protected.Count -ne 5){throw 'Root persistence failed'}
+$added=@(Get-RunnerProtectedRoots $state -VerifyDirectories|Where-Object {$_ -notin (Get-RunnerDefaultRoots)})
+$acl=Get-Acl -LiteralPath $file
+$acl.SetAccessRuleProtection($true,$true)
+Set-Acl -LiteralPath $file -AclObject $acl
+if(@(Get-RunnerProbePaths $added) -notcontains $file){throw 'Sensitive file with independent permissions was omitted'}
+1..2|ForEach-Object {Add-RunnerPrivateRootDenial $added}
+$rules=@((Get-Acl -LiteralPath $alt).GetAccessRules($true,$false,[Security.Principal.SecurityIdentifier])|Where-Object {$_.IdentityReference.Value -eq 'S-1-5-20' -and $_.AccessControlType -eq 'Deny'})
+if($rules.Count -ne 1 -or $rules[0].FileSystemRights -ne 'FullControl' -or $rules[0].InheritanceFlags -ne 'ContainerInherit,ObjectInherit'){throw 'Wrong directory deny'}
+Remove-Item -LiteralPath $file
+[IO.Directory]::Delete($alt.FullName)
+ExpectFailure {Get-RunnerProtectedRoots $state -VerifyDirectories}
+""",encoding='utf-8')
+            result=subprocess.run(['pwsh','-NoProfile','-File',str(harness),str(MODULE),str(root)],capture_output=True,text=True)
+            self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+
     def test_existing_runner_state_and_request_guards(self):
         with tempfile.TemporaryDirectory(prefix='loa-refresh-state-') as scratch:
             root=Path(scratch).resolve();harness=root/'test.ps1'

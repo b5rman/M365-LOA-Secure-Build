@@ -26,7 +26,7 @@ The command selects the ZIP in the most recently modified publication folder, ve
 
 The first package for a new company issues a key. Subsequent packages reuse the unique existing active key for the same company name, so one revocation covers those versions. If several matching keys exist, specify `-LicenceId '<licence UUID>'`. Revoked or expired keys stop packaging. Use Reactivate for a revoked key and SetExpiry to renew an expired key. The packaging command's `-ExpiresAt` option is supported only when issuing the first key; later expiry changes use Manage-LoaLicence.ps1.
 
-For a release built with a custom output root, pass the same `-ReleaseRoot 'E:\LOA-Releases'` to `New-CompanyPackage.ps1`. Only ZIPs under that root's `published` directory are accepted.
+For a release built with a custom output root, pass the same `-ReleaseRoot 'E:\LOA-Releases'` to `New-CompanyPackage.ps1`. Only ZIPs under that root's `published` directory are accepted. To include this directory in build-PC runner isolation, run the administrator isolation refresh with `-AdditionalRoot 'E:\LOA-Releases'`.
 
 Use `-ReleaseZip 'D:\...\M365-LOA-Secure.zip'` to select another verified release under the private releases/published directory. The command never edits that source ZIP. Company ZIPs are stored under `private\company-packages`; they contain a bearer key and should only be sent to the intended company. They contain no tenant connection files, certificates, reports or administrator credentials.
 
