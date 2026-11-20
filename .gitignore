@@ -52,6 +52,7 @@
 !/licence-service/setup-signing.mjs
 !/licence-service/src/admin-core.mjs
 !/licence-service/src/company-selection.mjs
+!/licence-service/src/licence-files.mjs
 !/licence-service/src/local-tools.mjs
 !/licence-service/src/signing-setup.mjs
 !/licence-service/src/worker.mjs
