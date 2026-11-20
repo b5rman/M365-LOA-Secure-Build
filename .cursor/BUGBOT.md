@@ -1,0 +1,6 @@
+# Secure build reviews
+
+- **Company packages.** Check the final ZIP against the customer delivery manifest. The base release must be key-free. A company ZIP may include only the selected company's key. Flag changes that could expose private receipts, credentials or tenant data, or let a failed or concurrent build overwrite an existing delivery or invalidate its key.
+- **Licence recovery.** A database timeout leaves the outcome unknown. Check how the caller reconciles it before deleting a usable key or issuing a replacement. Revoking a delivered key must preserve reactivation. Before removing local files, verify the licence ID, environment and ownership.
+- **Runner isolation.** Check that permission changes target the intended directories, including through linked ancestors, and preserve the runner's access to its tools. Verify read and write denial for sensitive files, including files with independent permissions. A failed refresh must leave recovery possible.
+- **Offline tests.** For changes to these behaviours, look for a temporary fixture that reaches the relevant failure or retry through the real entry point. Check what survives on disk and in the test database. Automated tests must keep production licences, tenant data and the live runner untouched.
