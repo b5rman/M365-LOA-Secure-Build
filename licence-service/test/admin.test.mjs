@@ -24,3 +24,61 @@ test('guarded lookups and expiry probes operate on the selected UUID',()=>{
   assert.equal(d.prepare(licenceByIdSql(l.id)).get().expires_at,1);
   d.close();
 });
+
+import {existsSync,mkdtempSync,readdirSync,rmSync,writeFileSync,symlinkSync,unlinkSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {publishIssuedLicence,removeLicenceFiles,deleteLicence,rollbackFreshLicence} from '../src/licence-files.mjs';
+function privateFixture(t) {
+  const directory=mkdtempSync(join(tmpdir(),'loa-key-'));
+  t.after(()=>rmSync(directory,{recursive:true,force:true}));
+  const licence=newLicence('fixture');
+  return {directory,licence,key:join(directory,licence.id+'.key'),meta:join(directory,licence.id+'.json')};
+}
+
+test('lost insert reply reconciles the stored hash and preserves the original key',t=>{
+  const {directory,licence,key}=privateFixture(t);
+  const d=new DatabaseSync(':memory:'); t.after(()=>d.close()); d.exec(schema);
+  const query=sql=>{
+    if(sql.startsWith('INSERT')){d.exec(sql);throw Error('lost reply');}
+    return [{results:d.prepare(sql).all()}];
+  };
+  assert.equal(publishIssuedLicence(directory,licence,query),key);
+  assert.equal(readFileSync(key,'utf8').trim(),licence.key);
+});
+test('confirmed rejection cleans files, uncertain issuance preserves them',t=>{
+  const {directory,licence,key,meta}=privateFixture(t);
+  const query=sql=>{
+    if(sql.startsWith('SELECT'))return [{results:[]}];
+    throw Object.assign(Error('rejected'),{confirmedRejection:true});
+  };
+  assert.throws(()=>publishIssuedLicence(directory,licence,query),/rejected/);
+  assert.deepEqual(readdirSync(directory),[]);
+  assert.throws(()=>publishIssuedLicence(directory,licence,()=>{throw Error('offline')}),/retained/);
+  assert.ok(existsSync(key)&&existsSync(meta));
+});
+test('metadata collision cleans only the newly created file',t=>{
+  const {directory,licence,key,meta}=privateFixture(t);
+  writeFileSync(meta,'previous');
+  assert.throws(()=>publishIssuedLicence(directory,licence,()=>assert.fail()),/EEXIST/);
+  assert.equal(existsSync(key),false);
+  assert.equal(readFileSync(meta,'utf8'),'previous');
+});
+test('archived delete retries local cleanup and linked metadata never deletes a key',t=>{
+  const {directory,licence,key,meta}=privateFixture(t);
+  publishIssuedLicence(directory,licence,()=>[]);
+  assert.throws(()=>deleteLicence(directory,licence.id,()=>[{results:[]}],'remote'),/not revoked/);
+  assert.throws(()=>rollbackFreshLicence(licence.id,()=>[],directory),/unconfirmed/);
+  unlinkSync(meta);symlinkSync(directory,meta,'junction');
+  assert.throws(()=>removeLicenceFiles(directory,licence.id,'remote'),/linked/);
+  assert.ok(existsSync(key));
+  unlinkSync(meta);
+  deleteLicence(directory,licence.id,sql=>[{results:sql.startsWith('SELECT')?[{id:licence.id,status:'deleted'}]:[]}],'remote');
+  assert.equal(existsSync(key),false);
+});
+test('confirmed rollback removes files of the freshly issued key',t=>{
+  const {directory,licence}=privateFixture(t);
+  publishIssuedLicence(directory,licence,()=>[]);
+  rollbackFreshLicence(licence.id,()=>[{results:[{id:licence.id,status:'revoked'}]}],directory);
+  assert.deepEqual(readdirSync(directory),[]);
+});

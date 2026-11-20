@@ -3,14 +3,14 @@ import {readFileSync,writeFileSync,statSync,mkdirSync,renameSync,rmSync} from 'n
 import {join,resolve} from 'node:path';
 import {randomUUID,createHash} from 'node:crypto';
 import {root,privateDir,query} from './src/local-tools.mjs';
-import {newLicence,issueSql,statusSql,licenceByIdSql} from './src/admin-core.mjs';
+import {newLicence,licenceByIdSql} from './src/admin-core.mjs';
 import {chooseLicence,parsePackageOptions,inspectionArgs} from './src/company-selection.mjs';
 import {fileURLToPath} from 'node:url';
-import {discardUnpublishedPackage,removePackageVerification} from './src/licence-files.mjs';
+import {discardUnpublishedPackage,removePackageVerification,publishIssuedLicence,rollbackFreshLicence} from './src/licence-files.mjs';
 
 function python(args){const r=spawnSync('python',[join(root,'company_package.py'),...args],{cwd:root,encoding:'utf8',timeout:120000,windowsHide:true});if(r.error)throw r.error;if(r.status!==0)throw Error(r.stderr.trim()||'Archive preparation failed');return JSON.parse(r.stdout);}
 export function packageCompany(args, {database=query, getPrivateDir=privateDir, archive=python, nativeCheck=spawnSync}={}) {
-let fresh=null,folder=null,packages=null,requestFile=null,published=false;
+let privateRoot=null,fresh=null,folder=null,packages=null,requestFile=null,published=false;
 try{
  const options=parsePackageOptions(args);
  const company=options['--company']?.trim();
@@ -18,13 +18,11 @@ try{
  const base=archive(inspectionArgs(options));
  const rows=database('SELECT id,label,status,key_hash,expires_at FROM licences;').flatMap(x=>x.results||[]);
  let selected=chooseLicence(company,rows,options['--licence-id'],options['--expires-at']);
- const privateRoot=getPrivateDir();
+ privateRoot=getPrivateDir();
  if(!selected){
    const l=newLicence(company,options['--expires-at']);
-   const keyFile=join(privateRoot,l.id+'.key');
-   writeFileSync(keyFile,l.key+'\n',{flag:'wx',mode:0o600});
-   writeFileSync(join(privateRoot,l.id+'.json'),JSON.stringify({id:l.id,label:l.label,expiresAt:l.expiresAt,keyFile,environment:'remote'},null,2),{flag:'wx',mode:0o600});
-   fresh=l;database(issueSql(l));selected={id:l.id,label:l.label,key_hash:l.keyHash,status:'active',expires_at:l.expiresAt};
+   publishIssuedLicence(privateRoot,l,database);
+   fresh=l;selected={id:l.id,label:l.label,key_hash:l.keyHash,status:'active',expires_at:l.expiresAt};
  }
  const keyFile=join(privateRoot,selected.id+'.key');
  if(statSync(keyFile).size>128)throw Error('Local key file is too large.');
@@ -51,7 +49,7 @@ try{
  renameSync(prepared.pendingZip,prepared.zip);published=true;
  return receipt;
 }catch(error){
- if(fresh&&!published){try{database(statusSql(fresh.id,'revoked'));console.error('Newly issued key revoked after packaging failure: '+fresh.id);}catch{console.error('Could not confirm automatic revocation. Check licence ID '+fresh.id+' before retrying.');}}
+ if(fresh&&!published){try{rollbackFreshLicence(fresh.id,database,privateRoot);console.error('Newly issued key revoked after packaging failure: '+fresh.id);}catch{console.error('Could not confirm automatic revocation. Check licence ID '+fresh.id+' before retrying.');}}
  throw error;
 }finally{
  if(requestFile)rmSync(requestFile,{force:true});

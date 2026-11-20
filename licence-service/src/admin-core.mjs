@@ -34,3 +34,8 @@ export function setExpiryUnixSql(id, unix) {
   if (!Number.isSafeInteger(unix) || unix < 0) throw Error('Expected non-negative Unix seconds.');
   return `UPDATE licences SET expires_at=${unix} WHERE id=${quote(id)};`;
 }
+
+export function deletedLicenceByIdSql(id) {
+  assertId(id);
+  return `SELECT id,label,'deleted' AS status FROM deleted_licences WHERE id=${quote(id)};`;
+}
