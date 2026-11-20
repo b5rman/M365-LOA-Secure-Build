@@ -1,4 +1,4 @@
-import {closeSync, lstatSync, openSync, readFileSync, rmSync, rmdirSync, writeFileSync} from 'node:fs';
+import {closeSync, lstatSync, mkdirSync, openSync, readFileSync, rmSync, rmdirSync, writeFileSync} from 'node:fs';
 import {dirname, join, resolve} from 'node:path';
 
 function rejectLinks(path) {
@@ -15,6 +15,12 @@ function checkPackage(folder, packagesRoot) {
   rejectLinks(folder);
 }
 
+export function reservePackageFolder(folder, packagesRoot) {
+  checkPackage(folder,packagesRoot);
+  mkdirSync(packagesRoot,{recursive:true});
+  mkdirSync(folder);
+}
+
 export function discardUnpublishedPackage(folder, packagesRoot) {
   checkPackage(folder, packagesRoot);
   rmSync(folder, {recursive:true, force:true});
@@ -28,7 +34,7 @@ export function removePackageVerification(folder, packagesRoot) {
   for (const name of ['M365-LOA.exe', 'LOA-Licence.key']) {
     rmSync(join(verification, name), {force:true});
   }
-  rmdirSync(verification);
+  try {rmdirSync(verification);} catch(error) {if(error.code!=='ENOTEMPTY') throw error;}
 }
 
 import {assertId, deleteSql, deletedLicenceByIdSql, issueSql, licenceByIdSql, statusSql} from './admin-core.mjs';

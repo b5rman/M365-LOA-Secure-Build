@@ -70,3 +70,15 @@ test('package cleanup rejects outside and linked directories',t=>{
   assert.throws(()=>discardUnpublishedPackage(join(root,'alias'),root),/linked/);
   assert.equal(readFileSync(join(other,'LOA-Licence.key'),'utf8'),'preserve');
 });
+
+test('successful publication cleanup keeps the delivery and receipt',t=>{
+  const root=mkdtempSync(join(tmpdir(),'loa-published-'));
+  t.after(()=>rmSync(root,{recursive:true,force:true}));
+  const folder=join(root,'delivery'),verification=join(folder,'verification');
+  mkdirSync(verification,{recursive:true});
+  for(const name of ['M365-LOA.exe','LOA-Licence.key']) writeFileSync(join(verification,name),'fixture');
+  for(const name of ['delivery.zip','RECEIPT.json']) writeFileSync(join(folder,name),'keep');
+  removePackageVerification(folder,root);
+  removePackageVerification(folder,root);
+  assert.deepEqual(readdirSync(folder).sort(),['RECEIPT.json','delivery.zip']);
+});

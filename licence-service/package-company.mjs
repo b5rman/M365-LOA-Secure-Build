@@ -1,12 +1,12 @@
 import {spawnSync} from 'node:child_process';
-import {readFileSync,writeFileSync,statSync,mkdirSync,renameSync,rmSync} from 'node:fs';
+import {readFileSync,writeFileSync,statSync,renameSync,rmSync} from 'node:fs';
 import {join,resolve} from 'node:path';
 import {randomUUID,createHash} from 'node:crypto';
 import {root,privateDir,query} from './src/local-tools.mjs';
 import {newLicence,licenceByIdSql} from './src/admin-core.mjs';
 import {chooseLicence,parsePackageOptions,inspectionArgs} from './src/company-selection.mjs';
 import {fileURLToPath} from 'node:url';
-import {discardUnpublishedPackage,removePackageVerification,publishIssuedLicence,rollbackFreshLicence} from './src/licence-files.mjs';
+import {reservePackageFolder,discardUnpublishedPackage,removePackageVerification,publishIssuedLicence,rollbackFreshLicence} from './src/licence-files.mjs';
 
 function python(args){const r=spawnSync('python',[join(root,'company_package.py'),...args],{cwd:root,encoding:'utf8',timeout:120000,windowsHide:true});if(r.error)throw r.error;if(r.status!==0)throw Error(r.stderr.trim()||'Archive preparation failed');return JSON.parse(r.stdout);}
 export function packageCompany(args, {database=query, getPrivateDir=privateDir, archive=python, nativeCheck=spawnSync}={}) {
@@ -28,9 +28,9 @@ try{
  if(statSync(keyFile).size>128)throw Error('Local key file is too large.');
  const key=readFileSync(keyFile,'utf8').trim();
  if(!/^loa_[a-f0-9]{64}$/.test(key)||createHash('sha256').update(key).digest('hex')!==selected.key_hash)throw Error('Local key file does not match the selected company licence.');
- packages=join(privateRoot,'company-packages');mkdirSync(packages,{recursive:true});
+ packages=join(privateRoot,'company-packages');
  const candidate=join(packages,new Date().toISOString().replace(/[:.]/g,'-')+'-'+randomUUID().slice(0,8));
- mkdirSync(candidate); // Exclusive creation establishes ownership before cleanup.
+ reservePackageFolder(candidate,packages); // Exclusive creation establishes ownership before cleanup.
  folder=candidate;
  requestFile=join(privateRoot,randomUUID()+'.package-request.json');
  writeFileSync(requestFile,JSON.stringify({sourceZip:base.sourceZip,output:folder,reserved:true,company,licenceId:selected.id,keyFile,expiresAt:selected.expires_at}),{flag:'wx',mode:0o600});
@@ -52,10 +52,13 @@ try{
  if(fresh&&!published){try{rollbackFreshLicence(fresh.id,database,privateRoot);console.error('Newly issued key revoked after packaging failure: '+fresh.id);}catch{console.error('Could not confirm automatic revocation. Check licence ID '+fresh.id+' before retrying.');}}
  throw error;
 }finally{
- if(requestFile)rmSync(requestFile,{force:true});
- if(folder){
-   if(published) removePackageVerification(folder,packages);
-   else discardUnpublishedPackage(folder,packages);
+ try {
+   if(requestFile) rmSync(requestFile,{force:true});
+ } finally {
+   if(folder){
+     if(published) removePackageVerification(folder,packages);
+     else discardUnpublishedPackage(folder,packages);
+   }
  }
 }
 }

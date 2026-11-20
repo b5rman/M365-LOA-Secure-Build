@@ -82,3 +82,9 @@ test('confirmed rollback removes files of the freshly issued key',t=>{
   rollbackFreshLicence(licence.id,()=>[{results:[{id:licence.id,status:'revoked'}]}],directory);
   assert.deepEqual(readdirSync(directory),[]);
 });
+
+import {isD1ConstraintRejection} from '../src/local-tools.mjs';
+test('Wrangler structured constraint rejection is distinct from unavailable database',()=>{
+  assert.equal(isD1ConstraintRejection(JSON.stringify({error:{text:'UNIQUE constraint failed: fixture.n: SQLITE_CONSTRAINT (extended: SQLITE_CONSTRAINT_UNIQUE)'}})),true);
+  for(const output of ['', 'connection closed', JSON.stringify({error:{text:'timeout'}})]) assert.equal(isD1ConstraintRejection(output),false);
+});
