@@ -1,11 +1,11 @@
 from pathlib import Path
-import json,subprocess,sys,time
+import json,os,subprocess,sys,time
 ROOT=Path(__file__).resolve().parent
 sys.path.insert(0,str(ROOT/'test-deps'))
 import psutil
 baseline='--baseline' in sys.argv
 kind='file-based' if baseline else 'secure-native'
-command=['pwsh','-NoProfile','-File',str(ROOT/'verify-reports.ps1')] if baseline else [str(ROOT/'report-fixture-publish/M365-LOA.exe'),'-OutputFolder',str(ROOT/'native-report-evidence')]
+command=[os.environ.get('LOA_BUILD_PWSH', 'pwsh'),'-NoProfile','-File',str(ROOT/'verify-reports.ps1')] if baseline else [str(ROOT/'report-fixture-publish/M365-LOA.exe'),'-OutputFolder',str(ROOT/'native-report-evidence')]
 log=ROOT/(kind+'-report.log')
 started=time.monotonic()
 peak_rss=peak_private=0

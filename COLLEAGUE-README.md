@@ -10,7 +10,7 @@ Follow these steps to set up a customer and produce:
 
 ## Prerequisites
 
-Use **Windows x64 and PowerShell 7**. Microsoft Excel does not need to be installed to generate the workbook.
+Use **Windows x64 and stable PowerShell 7.7 or later**. Install PowerShell under `%ProgramFiles%\PowerShell` using the standard installer or a numbered version folder. Run `M365-LOA.exe --check` to verify the installation. Microsoft Excel does not need to be installed to generate the workbook.
 
 1. Extract the complete ZIP into a customer folder you can write to.
 2. Open **PowerShell 7** and install the required modules:

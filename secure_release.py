@@ -14,6 +14,33 @@ def sha(path): return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 def write_json(path, value): Path(path).write_text(json.dumps(value,indent=2),encoding='utf-8')
 def read_json(path): return json.loads(Path(path).read_text(encoding='utf-8-sig'))
 
+# A positive signal distinguishes a qualified runtime from a broken host that exits zero.
+POWERSHELL_PROBE = "if (-not $PSVersionTable.PSVersion.PreReleaseLabel -and $PSVersionTable.PSVersion -ge [version]'7.7') { exit 77 }; exit 1"
+
+def select_build_powershell(installations):
+    """Prefer the standard installation, then stable side-by-side installations."""
+    candidates = [installations/'7', installations/'7.7']
+    if installations.is_dir():
+        candidates.extend(sorted(folder for folder in installations.iterdir()
+                                 if folder.name not in ('7', '7.7') and re.fullmatch(r'[0-9]+(?:\.[0-9]+)*', folder.name)))
+    deadline = time.monotonic() + 30
+    for folder in candidates:
+        executable = folder/'pwsh.exe'
+        if not executable.is_file():
+            continue
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        try:
+            probe = subprocess.run([str(executable), '-NoProfile', '-NonInteractive', '-Command', POWERSHELL_PROBE],
+                                   stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                   timeout=min(10, remaining), creationflags=subprocess.CREATE_NO_WINDOW)
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+        if probe.returncode == 77:
+            return executable
+    raise ReleaseError(f'Install stable PowerShell 7.7 or later under {installations}, then retry.')
+
 def git(repo,*args):
     result=subprocess.run(['git','-C',str(repo),*args],capture_output=True,text=True,encoding='utf-8',timeout=180)
     if result.returncode: raise ReleaseError(result.stderr.strip() or 'Git command failed')
@@ -131,39 +158,46 @@ def run_release(args):
         state['compatibility']=compatibility
         if not compatibility['compatible']:raise ReleaseError(compatibility['reason'])
         print('[compatibility] passed: '+compatibility['contract'],flush=True)
+        program_files = os.environ.get('ProgramW6432') or os.environ['ProgramFiles']
+        pwsh = str(select_build_powershell(Path(program_files)/'PowerShell'))
+        env = os.environ.copy()
+        env['PATH'] = str(Path(pwsh).parent) + os.pathsep + env.get('PATH', '')
+        env['LOA_BUILD_PWSH'] = pwsh
+        state['powershell'] = pwsh
+        print(f'[PowerShell] Selected {pwsh}', flush=True)
         clone_source(repo,commit,checkout)
         declared=re.search(r'Current:\s*\*\*v(\d+\.\d+\.\d+)\*\*',(checkout/'CHANGELOG.md').read_text(encoding='utf-8-sig'))
         version=validate_version(args.version or (declared.group(1) if declared else ''))
         state['version']=version
         state['steps'].append(run_step('python-prerequisites',[sys.executable,'-c','import sys; sys.path.insert(0,sys.argv[1]); import cryptography, markdown_it, psutil; print("Python build dependencies: OK")',str(tool/'test-deps')],run,logs))
-        command=source_suite_command(checkout,run/'source-tests',build)
+        command=source_suite_command(checkout,run/'source-tests',build,pwsh)
         # Prerequisites checked before long verification, using only selected-source pins.
-        state['steps'].append(run_step('prerequisites',command['preflight'],run,logs))
-        configuration=prepare_build(tool,checkout,build,version,commit)
-        state['steps'].append(run_step('source-node-dependencies',command['node_setup'],checkout,logs))
+        state['steps'].append(run_step('prerequisites',command['preflight'],run,logs,env))
+        configuration=prepare_build(tool,checkout,build,version,commit,pwsh)
+        state['steps'].append(run_step('source-node-dependencies',command['node_setup'],checkout,logs,env))
         state['source_node_dependencies']=validate_node_dependencies(checkout,command['node_dependencies'])
-        state['steps'].append(run_step('source-tests',command['suite'],checkout,logs))
+        state['steps'].append(run_step('source-tests',command['suite'],checkout,logs,env))
         source_result=validate_suite(run/'source-tests/suite-result.json',len(list((checkout/'tests').rglob('*.Tests.ps1'))))
         if source_result.get('Receipt',{}).get('Commit')!=commit or git(checkout,'diff','HEAD','--'):
             raise ReleaseError('Source suite changed its selected source revision or tracked inputs')
-        env=os.environ.copy(); env['LOA_BUILD_CACHE_ROOT']=str(tool); env['PYTHONPATH']=str(tool/'test-deps')+os.pathsep+env.get('PYTHONPATH','')
+        env['LOA_BUILD_CACHE_ROOT']=str(tool); env['PYTHONPATH']=str(tool/'test-deps')+os.pathsep+env.get('PYTHONPATH','')
         commands=[
-            ('release-build',['pwsh','-NoProfile','-File','build.ps1']),
-            ('fixture-build',['pwsh','-NoProfile','-File','build.ps1','-Fixture']),
+            ('release-build',[pwsh,'-NoProfile','-File','build.ps1']),
+            ('fixture-build',[pwsh,'-NoProfile','-File','build.ps1','-Fixture']),
             ('launcher-tests',[sys.executable,'-m','unittest','test_launcher','-v']),
             ('prepare-checks',[sys.executable,'prepare-verification.py']),
-            ('memory-tests',['pwsh','-NoProfile','-File','verify-memory-scenarios.ps1']),
+            ('memory-tests',[pwsh,'-NoProfile','-File','verify-memory-scenarios.ps1']),
             ('file-reports',[sys.executable,'measure-report-run.py','--baseline']),
-            ('report-build',['pwsh','-NoProfile','-File','build.ps1','-ReportFixture']),
+            ('report-build',[pwsh,'-NoProfile','-File','build.ps1','-ReportFixture']),
             ('native-reports',[sys.executable,'measure-report-run.py']),
-            ('report-parity',['pwsh','-NoProfile','-File','compare-report-results.ps1']),
+            ('report-parity',[pwsh,'-NoProfile','-File','compare-report-results.ps1']),
             ('release-check',[str(build/'release-publish/M365-LOA.exe'),'--check']),
             ('render-guide',[sys.executable,'render-instructions.py']),
             ('licence-gate',[sys.executable,'verify-licence-gate.py'])]
         for name,cmd in commands:
             state['steps'].append(run_step(name,cmd,build,logs,env))
             write_json(run/'result.json',state)
-        verification=validate_native_release(build,version)
+        verification=validate_native_release(build,version,pwsh)
         provenance={'product':'M365-LOA Secure','version':version,'source_commit':commit,'built_utc':datetime.datetime.now(datetime.timezone.utc).isoformat(),
                     'tool_sha256':configuration['tool_sha256'],'scenario_count':configuration['scenario_count'],
                     'runtime_contract':configuration['runtime_contract'],

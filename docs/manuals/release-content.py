@@ -8,7 +8,7 @@ def release_sections(maintainer):
     walkthrough=maintainer.split(start,1)[1].split(stop,1)[0].strip()
     sections=[
       ('prepare','Before you start','Prepare the tested source',r'''
-Use the private Windows build machine and **PowerShell 7**. Keep the private build tools unchanged while a release runs.
+Install **stable x64 PowerShell 7.7 or later** under `%ProgramFiles%\PowerShell` on the private Windows build machine. The release command checks the standard `7` folder first, then numbered side-by-side installation folders. It prints the selected executable and uses it for the build even if Build Manager was opened before the installation. Keep the private build tools unchanged while a release runs.
 
 | Location | Purpose |
 | --- | --- |
