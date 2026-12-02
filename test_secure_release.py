@@ -16,8 +16,10 @@ class ReleaseTests(unittest.TestCase):
         def probe(command, **kwargs):
             folder = Path(command[0]).parent.name
             self.assertNotEqual(folder, 'Scripts')
-            self.assertEqual(command[1:], ['-Version'])
-            return subprocess.CompletedProcess(command, 0, 'PowerShell '+versions[folder], '')
+            self.assertEqual(command[-1], release.POWERSHELL_PROBE)
+            self.assertEqual(kwargs['stdout'], subprocess.DEVNULL)
+            self.assertLessEqual(kwargs['timeout'], 10)
+            return subprocess.CompletedProcess(command, 77 if versions[folder] in ('7.7.0', '7.8.1') else 1)
         with patch.object(release.subprocess, 'run', side_effect=probe):
             self.assertEqual(release.select_build_powershell(installations), installations/'7.7/pwsh.exe')
             versions['7.7'] = '7.7.0-rc.2'
@@ -25,6 +27,18 @@ class ReleaseTests(unittest.TestCase):
                 release.select_build_powershell(installations)
             versions['7'] = '7.8.1'
             self.assertEqual(release.select_build_powershell(installations), installations/'7/pwsh.exe')
+
+    def test_build_probes_share_one_deadline(self):
+        installations = self.root/'PowerShell'
+        for folder in ('7', '7.7', '8'):
+            path = installations/folder/'pwsh.exe'
+            path.parent.mkdir(parents=True)
+            path.touch()
+        with patch.object(release.time, 'monotonic', side_effect=[100, 100, 129, 131]), \
+                patch.object(release.subprocess, 'run', side_effect=subprocess.TimeoutExpired('pwsh', 1)) as probe:
+            with self.assertRaisesRegex(release.ReleaseError, '7.7'):
+                release.select_build_powershell(installations)
+            self.assertEqual([call.kwargs['timeout'] for call in probe.call_args_list], [10, 1])
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parent)

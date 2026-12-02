@@ -14,23 +14,30 @@ def sha(path): return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 def write_json(path, value): Path(path).write_text(json.dumps(value,indent=2),encoding='utf-8')
 def read_json(path): return json.loads(Path(path).read_text(encoding='utf-8-sig'))
 
+# A positive signal distinguishes a qualified runtime from a broken host that exits zero.
+POWERSHELL_PROBE = "if (-not $PSVersionTable.PSVersion.PreReleaseLabel -and $PSVersionTable.PSVersion -ge [version]'7.7') { exit 77 }; exit 1"
+
 def select_build_powershell(installations):
     """Prefer the standard installation, then stable side-by-side installations."""
-    candidates = [installations/'7']
+    candidates = [installations/'7', installations/'7.7']
     if installations.is_dir():
         candidates.extend(sorted(folder for folder in installations.iterdir()
-                                 if folder.name != '7' and re.fullmatch(r'[0-9]+(?:\.[0-9]+)*', folder.name)))
+                                 if folder.name not in ('7', '7.7') and re.fullmatch(r'[0-9]+(?:\.[0-9]+)*', folder.name)))
+    deadline = time.monotonic() + 30
     for folder in candidates:
         executable = folder/'pwsh.exe'
         if not executable.is_file():
             continue
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
         try:
-            probe = subprocess.run([str(executable), '-Version'], capture_output=True,
-                                   text=True, timeout=10, creationflags=subprocess.CREATE_NO_WINDOW)
+            probe = subprocess.run([str(executable), '-NoProfile', '-NonInteractive', '-Command', POWERSHELL_PROBE],
+                                   stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                   timeout=min(10, remaining), creationflags=subprocess.CREATE_NO_WINDOW)
         except (OSError, subprocess.TimeoutExpired):
             continue
-        version = re.fullmatch(r'PowerShell ([0-9]+)\.([0-9]+)\.[0-9]+', probe.stdout.strip())
-        if probe.returncode == 0 and version and tuple(map(int, version.groups())) >= (7, 7):
+        if probe.returncode == 77:
             return executable
     raise ReleaseError(f'Install stable PowerShell 7.7 or later under {installations}, then retry.')
 

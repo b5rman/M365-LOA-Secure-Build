@@ -205,45 +205,49 @@ internal static class Program
         return SelectPowerShell(root, ProbePowerShell);
     }
 
-    private static string SelectPowerShell(string root, Func<string, string?> probe)
+    private const string PowerShellProbe = "if (-not $PSVersionTable.PSVersion.PreReleaseLabel -and $PSVersionTable.PSVersion -ge [version]'7.7') { exit 77 }; exit 1";
+
+    private static string SelectPowerShell(string root, Func<string, int, bool> probe)
     {
         if (Directory.Exists(root))
         {
             // Probe machine installations only. Prefer the normal MSI location when suitable.
+            var timer = Stopwatch.StartNew();
             var folders = Directory.EnumerateDirectories(root)
                 .Where(path => Regex.IsMatch(Path.GetFileName(path), @"\A[0-9]+(?:\.[0-9]+)*\z"))
-                .OrderBy(path => Path.GetFileName(path) == "7" ? 0 : 1)
+                .OrderBy(path => Path.GetFileName(path) switch { "7" => 0, "7.7" => 1, _ => 2 })
                 .ThenBy(path => path, StringComparer.OrdinalIgnoreCase);
             foreach (string folder in folders)
             {
                 string path = Path.Combine(folder, "pwsh.exe");
                 if (!File.Exists(path)) continue;
-                var match = Regex.Match(probe(path) ?? "", @"\APowerShell ([0-9]+\.[0-9]+\.[0-9]+)\z");
-                if (match.Success && Version.TryParse(match.Groups[1].Value, out var version) && version >= new Version(7, 7))
-                    return path;
+                int remaining = 30000 - (int)timer.ElapsedMilliseconds;
+                if (remaining <= 0) break;
+                if (probe(path, Math.Min(10000, remaining))) return path;
             }
         }
         throw new FileNotFoundException($"Install stable PowerShell 7.7 or later under {root}, then retry.");
     }
 
-    private static string? ProbePowerShell(string path)
+    private static bool ProbePowerShell(string path, int timeout)
     {
-        var start = new ProcessStartInfo(path) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true };
-        start.ArgumentList.Add("-Version");
+        var start = new ProcessStartInfo(path) { UseShellExecute = false, CreateNoWindow = true };
+        foreach (var argument in new[] { "-NoProfile", "-NonInteractive", "-Command", PowerShellProbe })
+            start.ArgumentList.Add(argument);
         try
         {
             using var child = Process.Start(start);
-            if (child is null) return null;
-            if (!child.WaitForExit(10000))
+            if (child is null) return false;
+            if (!child.WaitForExit(timeout))
             {
                 child.Kill(entireProcessTree: true);
-                return null;
+                return false;
             }
-            return child.ExitCode == 0 ? child.StandardOutput.ReadToEnd().Trim() : null;
+            return child.ExitCode == 77;
         }
         catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException or IOException)
         {
-            return null;
+            return false;
         }
     }
 
