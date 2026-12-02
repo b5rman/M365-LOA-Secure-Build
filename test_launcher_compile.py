@@ -1,9 +1,39 @@
 from pathlib import Path
-import json, re, shutil, subprocess, tempfile, unittest
+import json, os, re, shutil, subprocess, tempfile, unittest
 from scripts.check_launcher import compile_launcher
 
 ROOT=Path(__file__).resolve().parent
 class LauncherCompileTests(unittest.TestCase):
+    def test_selects_first_stable_compatible_machine_installation(self):
+        with tempfile.TemporaryDirectory(prefix='loa-version-select-') as scratch:
+            assembly=compile_launcher(ROOT,Path(scratch)/'build')
+            root = Path(scratch)/'PowerShell'
+            for name in ('7', '7.7', '8', 'Scripts'):
+                (root/name).mkdir(parents=True)
+                (root/name/'pwsh.exe').touch()
+            harness=r'''
+$ErrorActionPreference='Stop'
+$type=[Reflection.Assembly]::LoadFrom($env:LOA_TEST_ASSEMBLY).GetType('Program')
+$method=$type.GetMethod('SelectPowerShell',[Reflection.BindingFlags]'Static,NonPublic')
+$versions=@{'7'='7.6.4'; '7.7'='7.7.0'; '8'='8.0.0-rc.2'}
+$probe=[Func[string,string]]{
+    param($path)
+    $folder=[IO.DirectoryInfo]::new([IO.Path]::GetDirectoryName($path)).Name
+    if (!$versions.ContainsKey($folder)) { throw "Unexpected candidate $folder" }
+    return 'PowerShell '+$versions[$folder]
+}
+function Select-HostPath { $method.Invoke($null,@($env:LOA_TEST_ROOT,$probe)) }
+if ((Select-HostPath) -ne (Join-Path $env:LOA_TEST_ROOT '7.7/pwsh.exe')) { throw 'Older host selected' }
+$versions['7.7']='7.7.0-preview.1'
+try { Select-HostPath; throw 'Insufficient or preview host accepted' }
+catch { if ($_.Exception.GetBaseException().Message -notlike 'Install stable PowerShell 7.7*') { throw } }
+$versions['7']='7.8.0'
+if ((Select-HostPath) -ne (Join-Path $env:LOA_TEST_ROOT '7/pwsh.exe')) { throw 'Standard installation skipped' }
+'''
+            env={**os.environ,'LOA_TEST_ASSEMBLY':str(assembly),'LOA_TEST_ROOT':str(root)}
+            result=subprocess.run(['pwsh','-NoProfile','-NonInteractive','-Command',harness],capture_output=True,text=True,timeout=60,env=env)
+            self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+
     def test_actual_launcher_compiles_and_help_runs_without_customer_data(self):
         with tempfile.TemporaryDirectory(prefix='loa-launcher-check-') as scratch:
             assembly=compile_launcher(ROOT,Path(scratch)/'build')

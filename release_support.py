@@ -33,7 +33,7 @@ def apply_unicode_contract(build,tool,include_test=True):
         marker='    def test_help_and_version_without_extracting(self):'
         replace(build/'test_launcher.py',marker,(tool/'release-assets/launcher-unicode-test.py').read_text(encoding='utf-8')+'\n'+marker)
 
-def source_suite_command(source,output,build):
+def source_suite_command(source,output,build,pwsh='pwsh'):
     if (source/MANIFEST).is_file():
         manifest=snapshot_contract(source)['manifest']
         pins=manifest['testModules'];node_dependencies=manifest['nodeTestDependencies']
@@ -59,10 +59,10 @@ def source_suite_command(source,output,build):
         f"& (Join-Path $Source 'tools/Invoke-LoaSuite.ps1') -Shards 3 -PesterVersion '{pins['Pester']}' -PinnedModule @({literals}) -OutputDirectory $Output\nexit $LASTEXITCODE\n",encoding='utf-8')
     node_setup=output.parent/'install-source-node-deps.ps1'
     node_setup.write_text("param([string]$Source,[ValidatePattern('^[0-9]+\\.[0-9]+\\.[0-9]+$')][string]$DocxVersion)\n$ErrorActionPreference='Stop'\n& npm install --prefix $Source --no-save --package-lock=false --ignore-scripts --no-audit --no-fund ('docx@'+$DocxVersion)\nif($LASTEXITCODE -ne 0){throw 'Source Node dependency installation failed'}\n",encoding='utf-8')
-    return {'preflight':['pwsh','-NoProfile','-File',str(script)],
-            'node_setup':['pwsh','-NoProfile','-File',str(node_setup),str(source),node_dependencies['docx']],
+    return {'preflight':[pwsh,'-NoProfile','-File',str(script)],
+            'node_setup':[pwsh,'-NoProfile','-File',str(node_setup),str(source),node_dependencies['docx']],
             'node_dependencies':node_dependencies,
-            'suite':['pwsh','-NoProfile','-File',str(runner),str(source),str(output)]}
+            'suite':[pwsh,'-NoProfile','-File',str(runner),str(source),str(output)]}
 
 
 def validate_node_dependencies(source,expected):
@@ -143,7 +143,7 @@ def apply_runtime_patch(snapshot,patch):
         result=subprocess.run(args,cwd=snapshot,env=env,capture_output=True,text=True,encoding='utf-8',timeout=180)
         if result.returncode:raise ReleaseError(result.stderr.strip() or 'Runtime patch failed')
 
-def prepare_build(tool,source,build,version,commit):
+def prepare_build(tool,source,build,version,commit,pwsh):
     contract=snapshot_contract(source) if (source/MANIFEST).is_file() else None
     contract_name=contract['contract'] if contract else legacy_contract(tool,commit)
     build.mkdir()
@@ -156,7 +156,7 @@ def prepare_build(tool,source,build,version,commit):
     if contract:
         shutil.copyfile(source/MANIFEST,build/'source-runtime-contract.json')
         shutil.copyfile(source/EXPORTER,build/'export-runtime.ps1')
-        export_runtime(source,snapshot,build/'export-runtime.ps1',build/'source-runtime-contract.json','Disk',names)
+        export_runtime(source,snapshot,build/'export-runtime.ps1',build/'source-runtime-contract.json','Disk',names,pwsh)
     else:
         snapshot.mkdir()
         for name in names:
@@ -211,7 +211,7 @@ def prepare_build(tool,source,build,version,commit):
     # Two report measurements load psutil from PYTHONPATH pointing at the maintained private dependency cache.
     return configuration
 
-def validate_native_release(build,version):
+def validate_native_release(build,version,pwsh):
     launcher_log=(build.parent/'logs/launcher-tests.log').read_text(encoding='utf-8')
     expected_tests=sum(isinstance(n,(ast.FunctionDef,ast.AsyncFunctionDef)) and n.name.startswith('test_') for n in ast.walk(ast.parse((build/'test_launcher.py').read_text(encoding='utf-8'))))
     match=re.search(r'Ran (\d+) tests? in ',launcher_log)
@@ -238,6 +238,6 @@ def validate_native_release(build,version):
         if any(hashlib.sha256(z.read(n)).hexdigest()!=h for n,h in manifest.items()): raise ReleaseError('Embedded payload content mismatch')
     if any(marker in binary for marker in [b'function Build-UserContext',b'function Build-UserRow',b'function Invoke-Scenarios']): raise ReleaseError('Plaintext source marker in release')
     script="$v=[Diagnostics.FileVersionInfo]::GetVersionInfo((Join-Path (Get-Location) 'release-publish/M365-LOA.exe')); $v | Select-Object ProductName,FileVersion,ProductVersion,LegalCopyright | ConvertTo-Json -Compress"
-    props=json.loads(subprocess.check_output(['pwsh','-NoProfile','-Command',script],cwd=build,text=True,encoding='utf-8'))
+    props=json.loads(subprocess.check_output([pwsh,'-NoProfile','-Command',script],cwd=build,text=True,encoding='utf-8'))
     if props['ProductVersion']!=version or props['FileVersion']!=version+'.0' or props['ProductName']!='M365-LOA Secure' or props['LegalCopyright']!='© 2026 Bruno Vijverman': raise ReleaseError('Executable metadata mismatch')
     return {'launcher_tests':expected_tests,'memory_scenario_tests':scenarios['Passed'],'workbook_sheets':parity['CustomerWorkbookSheetsCompared'],'proprietary_scripts_extracted':0,'live_tenant_called':False}

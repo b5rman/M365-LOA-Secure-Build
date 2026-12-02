@@ -20,7 +20,10 @@ class LauncherTests(unittest.TestCase):
         self.assertEqual(run.returncode,0,run.stdout+run.stderr)
         lines=[s for s in run.stdout.splitlines() if s.startswith('FIXTURE:')]
         self.assertEqual(len(lines),1,run.stdout)
-        return json.loads(lines[0][8:])
+        data=json.loads(lines[0][8:])
+        self.assertRegex(data['PowerShellVersion'], r'^\d+\.\d+\.\d+$')
+        self.assertGreaterEqual(tuple(map(int,data['PowerShellVersion'].split('.'))), (7,7,0))
+        return data
     def assert_clean(self,data):
         self.assertFalse(Path(data['Runtime']).exists(),data['Runtime'])
     def test_help_and_version_without_extracting(self):

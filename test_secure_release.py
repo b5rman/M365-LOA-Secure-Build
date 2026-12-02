@@ -5,6 +5,27 @@ from unittest.mock import patch
 import secure_release as release
 
 class ReleaseTests(unittest.TestCase):
+    def test_build_ignores_old_preview_and_unrelated_hosts(self):
+        installations = self.root/'PowerShell'
+        versions = {'7': '7.6.4', '7.7': '7.7.0', '8.0': '8.0.0-preview.1',
+                    'Scripts': '12.0.0'}
+        for folder in versions:
+            path = installations/folder/'pwsh.exe'
+            path.parent.mkdir(parents=True)
+            path.touch()
+        def probe(command, **kwargs):
+            folder = Path(command[0]).parent.name
+            self.assertNotEqual(folder, 'Scripts')
+            self.assertEqual(command[1:], ['-Version'])
+            return subprocess.CompletedProcess(command, 0, 'PowerShell '+versions[folder], '')
+        with patch.object(release.subprocess, 'run', side_effect=probe):
+            self.assertEqual(release.select_build_powershell(installations), installations/'7.7/pwsh.exe')
+            versions['7.7'] = '7.7.0-rc.2'
+            with self.assertRaisesRegex(release.ReleaseError, '7.7'):
+                release.select_build_powershell(installations)
+            versions['7'] = '7.8.1'
+            self.assertEqual(release.select_build_powershell(installations), installations/'7/pwsh.exe')
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parent)
         self.addCleanup(self.clean)

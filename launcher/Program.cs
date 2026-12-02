@@ -10,6 +10,7 @@ using System.Security.Cryptography;
 using System.Security.Principal;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 
 [assembly: SupportedOSPlatform("windows")]
 
@@ -39,7 +40,7 @@ internal static class Program
                 Console.WriteLine("--version           Print this distribution version.");
                 Console.WriteLine("--audit-log-probe    Run the operational audit-log probe; pass -Days / -WaitMinutes.");
                 Console.WriteLine("Put LOA-Connection.json (or M365-LOA-Audit-Package) beside the EXE or in the current directory.");
-                Console.WriteLine("PowerShell 7 and the audit's PowerShell modules must be installed. See README.md.");
+                Console.WriteLine("Stable PowerShell 7.7 or later and the audit's PowerShell modules must be installed. See README.md.");
                 return 0;
             }
             if (args.Length == 1 && args[0] == "--version")
@@ -200,22 +201,50 @@ internal static class Program
 
     private static string FindPowerShell()
     {
-        var candidates = new List<string>
+        string root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "PowerShell");
+        return SelectPowerShell(root, ProbePowerShell);
+    }
+
+    private static string SelectPowerShell(string root, Func<string, string?> probe)
+    {
+        if (Directory.Exists(root))
         {
-            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "PowerShell", "7", "pwsh.exe")
-        };
-        foreach (string part in (Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator))
-        {
-            string directory = part.Trim().Trim('"');
-            if (Path.IsPathFullyQualified(directory)) candidates.Add(Path.Combine(directory, "pwsh.exe"));
+            // Probe machine installations only. Prefer the normal MSI location when suitable.
+            var folders = Directory.EnumerateDirectories(root)
+                .Where(path => Regex.IsMatch(Path.GetFileName(path), @"\A[0-9]+(?:\.[0-9]+)*\z"))
+                .OrderBy(path => Path.GetFileName(path) == "7" ? 0 : 1)
+                .ThenBy(path => path, StringComparer.OrdinalIgnoreCase);
+            foreach (string folder in folders)
+            {
+                string path = Path.Combine(folder, "pwsh.exe");
+                if (!File.Exists(path)) continue;
+                var match = Regex.Match(probe(path) ?? "", @"\APowerShell ([0-9]+\.[0-9]+\.[0-9]+)\z");
+                if (match.Success && Version.TryParse(match.Groups[1].Value, out var version) && version >= new Version(7, 7))
+                    return path;
+            }
         }
-        foreach (string candidate in candidates.Distinct(StringComparer.OrdinalIgnoreCase))
+        throw new FileNotFoundException($"Install stable PowerShell 7.7 or later under {root}, then retry.");
+    }
+
+    private static string? ProbePowerShell(string path)
+    {
+        var start = new ProcessStartInfo(path) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true };
+        start.ArgumentList.Add("-Version");
+        try
         {
-            if (!File.Exists(candidate)) continue;
-            var info = FileVersionInfo.GetVersionInfo(candidate);
-            if (info.FileMajorPart >= 7) return candidate;
+            using var child = Process.Start(start);
+            if (child is null) return null;
+            if (!child.WaitForExit(10000))
+            {
+                child.Kill(entireProcessTree: true);
+                return null;
+            }
+            return child.ExitCode == 0 ? child.StandardOutput.ReadToEnd().Trim() : null;
         }
-        throw new FileNotFoundException("PowerShell 7 was not found. Install PowerShell 7 for Windows and try again.");
+        catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException or IOException)
+        {
+            return null;
+        }
     }
 
     private static MemoryStream DecryptPayload()

@@ -26,7 +26,7 @@ if fixture:
     $config=Join-Path $runtime 'LOA-Connection.json'
     $engagement=Join-Path $runtime 'LOA-Engagement.json'
     $result=@{
-        Runtime=$runtime;Output=$resolved;Cwd=(Get-Location).Path;Prior=$PriorReportPath
+        Runtime=$runtime;Output=$resolved;Cwd=(Get-Location).Path;Prior=$PriorReportPath;PowerShellVersion=$PSVersionTable.PSVersion.ToString()
         SourceFiles=@(Get-ChildItem -LiteralPath $runtime -Recurse -File | Where-Object Extension -In '.ps1','.psm1','.psd1').Count
         SkipCompliance=[bool]$SkipCompliance;Days=$Days;Mode=$(if ($global:LoaMemoryEntry -like 'tools/*' -or $PSScriptRoot.EndsWith('tools')) {'probe'} else {'audit'})
         Connection=$(if (Test-Path -LiteralPath $config) {(Get-Content -LiteralPath $config -Raw | ConvertFrom-Json).Marker} else {''})
