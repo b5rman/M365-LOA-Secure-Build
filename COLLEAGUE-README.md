@@ -145,8 +145,13 @@ Open these three files:
 - **`M365_LicenseAssessment_<timestamp>.xlsx`** — open in Excel or a compatible spreadsheet application.
 - **`M365_RemediationPlan_<timestamp>.html`** — open in a browser.
 
-Use the reports from the latest completed run. Check that all three files were created and review any warnings before sharing them. If collection or report generation failed, resolve the reported issue and rerun the audit.
+### Review findings before sharing
 
-The adjacent `working` folder contains the run log for troubleshooting. Your customer reports are in `deliverables`.
+1. **Check the run.** Confirm the customer and reporting period. Open all three files from the same run and check the console for collection warnings. If collection or report generation failed, resolve the issue and rerun the audit.
+2. **Investigate findings marked Review.** Read the account assessment and check what evidence is missing. For example, an account with no recorded calls may still need its phone number for incoming calls. Ask the service owner before recommending removal.
+3. **Record what you verified.** Keep dated evidence and consultant notes in a private location. If several accounts share a finding, check which accounts the answer covers. Keep any remaining uncertainty visible when discussing the recommendation.
+4. **Check the financial impact.** If the evidence could change a saving or compliance cost, reconcile the amount before presenting it to the customer. Editing the assessment workbook does not update the HTML reports.
+
+Share only the customer reports from `deliverables`. Keep the adjacent `working` folder, run log and private review notes internal.
 
 The existing `LICENSE` terms apply.
