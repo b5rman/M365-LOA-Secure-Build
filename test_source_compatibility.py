@@ -154,6 +154,7 @@ exit 19
         (build/'runtime-source/tools').mkdir(parents=True)
         (build/'source-runtime-contract.json').write_text('{"memoryTestFiles":[]}')
         (build/'runtime_export.py').write_text('def export_runtime(*args): pass')
+        shutil.copyfile(tool/'source_compatibility.py',build/'source_compatibility.py')
         shutil.copyfile(tool/'verify-reports.ps1',build/'verify-reports.ps1')
         script=build/'prepare-verification.py'
         shutil.copyfile(tool/script.name,script)
