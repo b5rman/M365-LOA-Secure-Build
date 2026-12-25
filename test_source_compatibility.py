@@ -146,6 +146,28 @@ exit 19
         self.assertEqual(run.returncode,19,run.stderr)
         self.assertEqual(result_path.read_text(encoding='utf-8'),'€…')
 
+    def test_shared_scenario_fixtures_stay_in_reference_tests(self):
+        import shutil, sys
+        from release_support import replace
+        tool=Path(__file__).parent
+        build=self.root/'build'
+        (build/'runtime-source/tools').mkdir(parents=True)
+        (build/'source-runtime-contract.json').write_text('{"memoryTestFiles":[]}')
+        (build/'runtime_export.py').write_text('def export_runtime(*args): pass')
+        shutil.copyfile(tool/'verify-reports.ps1',build/'verify-reports.ps1')
+        script=build/'prepare-verification.py'
+        shutil.copyfile(tool/script.name,script)
+        replace(script,r"Path(r'D:\M365-LOA-v2\tests')","(ROOT.parent/'tests')",2)
+        replace(script,r"Path(r'D:\M365-LOA-v2\tools\Measure-AssessmentText.ps1')","(ROOT.parent/'tools/Measure-AssessmentText.ps1')")
+        (self.root/'tools/Measure-AssessmentText.ps1').touch()
+        for name in ('OverlapRemovalFixtures.ps1','Helpers.psm1','Other.Tests.ps1','private.key'):
+            (self.root/'tests'/name).write_text('fixture')
+        subprocess.run([sys.executable,str(script)],check=True,capture_output=True,timeout=30)
+        self.assertEqual({p.name for p in (build/'test-reference/tests').iterdir()},
+                         {'OverlapRemovalFixtures.ps1','Helpers.psm1'})
+        self.assertFalse(any((build/'scenario-tests').iterdir()))
+        self.assertFalse((build/'runtime-source/tests').exists())
+
     def test_node_dependencies_are_installed_in_the_isolated_checkout_without_scripts(self):
         import release_support as support
         output=self.root/'node-run';output.mkdir()

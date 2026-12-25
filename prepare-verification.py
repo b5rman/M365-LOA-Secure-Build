@@ -43,8 +43,11 @@ tests.mkdir(exist_ok=True)
 reference=ROOT/'test-reference'
 shutil.copytree(ROOT/'runtime-source',reference,dirs_exist_ok=True)
 (reference/'tests').mkdir(exist_ok=True)
-for helper in Path(r'D:\M365-LOA-v2\tests').glob('*.psm1'):
-    shutil.copy2(helper,reference/'tests'/helper.name)
+# Scenario tests dot-source shared fixtures relative to the reference tests.
+# Keep them outside both the executable payload and Pester's discovery directory.
+for helper in Path(r'D:\M365-LOA-v2\tests').iterdir():
+    if helper.is_file() and helper.name.lower().endswith(('.psm1', 'fixtures.ps1')):
+        shutil.copy2(helper,reference/'tests'/helper.name)
 shutil.copy2(Path(r'D:\M365-LOA-v2\tools\Measure-AssessmentText.ps1'),reference/'tools/Measure-AssessmentText.ps1')
 if (ROOT/'source-runtime-contract.json').is_file():
     contract=json.loads((ROOT/'source-runtime-contract.json').read_text(encoding='utf-8-sig'))
