@@ -74,7 +74,7 @@ Open the [Microsoft Entra admin center](https://entra.microsoft.com/) in the cus
 
 If the console says **Power BI admin APIs unavailable** or **Power BI activity rightsizing skipped**, have the customer administrator recheck the tenant, application membership and saved setting above. A successful `--check` does not confirm Power BI access.
 
-After correcting access and allowing time for the change to take effect, start a new audit using the command in [Run](#run). Confirm the Power BI warning is gone. If it persists, send the error and the run's log from `working` to the person who supplied the tool.
+After correcting access and allowing time for the change to take effect, start a new audit as described in [Run](#run). If the Power BI warning persists, remove customer and account details from the warning and share it with internal support.
 
 ## Required: import the customer certificate before running an audit
 
