@@ -122,6 +122,30 @@ class ContractTests(unittest.TestCase):
         self.assertIn("-RequiredVersion '5.7.1'",(output/'prerequisites.ps1').read_text())
         self.assertNotIn('.github/workflows',str(command))
 
+    def test_source_worker_decodes_node_utf8_and_preserves_failure(self):
+        import release_support as support
+        output=self.root/'test run'
+        output.mkdir()
+        (self.root/'tools/Invoke-LoaSuite.ps1').write_text("""
+param($Shards,$PesterVersion,$PinnedModule,$OutputDirectory,$WorkerPath)
+if (!$WorkerPath) { throw 'Worker not configured' }
+[Console]::OutputEncoding=[Text.Encoding]::GetEncoding(850)
+& $WorkerPath -JobPath $OutputDirectory
+exit $LASTEXITCODE
+""",encoding='utf-8')
+        (self.root/'tools/LoaSuite.Worker.ps1').write_text("""
+param($JobPath)
+$value = & node -e 'console.log(String.fromCodePoint(8364,8230))'
+if ($value -cne '€…') { throw 'Broken Node output' }
+[IO.File]::WriteAllText($JobPath, $value)
+exit 19
+""",encoding='utf-8')
+        result_path=output/'job output'
+        command=support.source_suite_command(self.root,result_path,output/'build')
+        run=subprocess.run(command['suite'],cwd=self.root,capture_output=True,timeout=30)
+        self.assertEqual(run.returncode,19,run.stderr)
+        self.assertEqual(result_path.read_text(encoding='utf-8'),'€…')
+
     def test_node_dependencies_are_installed_in_the_isolated_checkout_without_scripts(self):
         import release_support as support
         output=self.root/'node-run';output.mkdir()
