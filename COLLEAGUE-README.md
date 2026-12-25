@@ -115,7 +115,7 @@ A console window opens and the normal **90-day audit starts automatically**. You
 - Confirm that the **connected tenant** shown in the console is the intended customer. If it is wrong, stop with **Ctrl+C** and obtain the correct customer connection package before restarting.
 - Leave the window open until the audit completes. The console shows audit stages and report downloads; during longer operations, an elapsed-time message appears every **3 minutes**.
 - Audit-log collection normally waits for results for **up to 90 minutes** and finishes earlier when the searches are complete; a request already in progress can take longer. Allow it to finish and review any warnings about incomplete collection.
-- Follow any action requested by a warning or error. If help is needed, provide the message and the run's log from `working` to the person who supplied the tool.
+- Follow any action requested by a warning or error. If you need help, contact internal support. Share only the relevant message or log excerpt after removing customer and account details.
 
 The console window **stays open after the audit finishes or reports an error**, so you can read the messages and report location. When you are done, close it with the **X**, or press **Enter** at **“Press Enter to close this window.”**
 
