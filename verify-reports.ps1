@@ -21,6 +21,15 @@ $skuData = Initialize-SkuData -ScriptRoot $PackageRoot
 if ($skuData.MonthlyPrices.Count -eq 0 -or $skuData.SuiteIncludes.Count -eq 0) { throw 'SKU data failed to load' }
 
 $entryText = Get-Content -LiteralPath "$PackageRoot/Invoke-M365LOA.ps1" -Raw
+# The synthetic harness runs only the report blocks, outside the entry point's
+# module setup. Load the presentation functions used by newer report snapshots.
+if ($entryText.Contains('AssessmentText.psm1')) {
+    if ($global:LoaMemoryFiles) {
+        Import-LoaMemoryModule 'modules/AssessmentText.psm1'
+    } else {
+        Import-Module "$PackageRoot/modules/AssessmentText.psm1" -Force -DisableNameChecking
+    }
+}
 function Read-Block([string]$Start, [string]$End) {
     $from = $entryText.IndexOf($Start)
     $to = $entryText.IndexOf($End, $from)
@@ -78,6 +87,7 @@ $summary = @(
 )
 
 function Invoke-SyntheticRun([switch]$OmitWorkbook, [switch]$SkipHeatmap) {
+    $AssessmentTextMode = 'Reviewed'
     $PSScriptRoot = $PackageRoot
     $OutputFolder = Join-Path $verificationRoot 'runs'
     . $setupBlock
