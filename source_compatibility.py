@@ -128,12 +128,16 @@ def snapshot_contract(source):
     return validate_manifest(doc,available)
 
 
-def git_bytes(source,*args,requests=None):
+MAX_BLOB_BYTES = 16 * 1024 * 1024
+MAX_BATCH_BYTES = 64 * 1024 * 1024
+
+
+def git_bytes(source,*args,requests=None,max_bytes=16*1024*1024):
     env=os.environ.copy()
     for key in ('GIT_DIR','GIT_WORK_TREE','GIT_INDEX_FILE','GIT_COMMON_DIR'):env.pop(key,None)
     result=subprocess.run(['git','--no-replace-objects','-C',str(source),*args],input=requests,capture_output=True,timeout=60,env=env,creationflags=subprocess.CREATE_NO_WINDOW if os.name=='nt' else 0)
     if result.returncode:raise ValueError('Could not read selected source revision from Git')
-    if requests is None and len(result.stdout)>16*1024*1024:raise ValueError('Source metadata exceeds supported size')
+    if len(result.stdout)>max_bytes:raise ValueError('Git output exceeds supported size')
     return result.stdout
 
 
@@ -187,15 +191,35 @@ def check_review_checkout(source, commit, contract):
 
 
 def revision_blobs(source, commit, names):
-    # One Git process per pass. Batch responses are ordered and length-prefixed,
-    # so binary bytes and embedded newlines never act as record delimiters.
+    # Check sizes before capturing content. Fetch only the immutable object IDs
+    # we measured, and count duplicate objects once per requested path.
+    names = tuple(names)
     requests = ''.join(f'{commit}:{safe_path(name)}\n' for name in names).encode('utf-8')
-    data = io.BytesIO(git_bytes(source, 'cat-file', '--batch=%(objecttype) %(objectsize)', requests=requests))
+    metadata = io.BytesIO(git_bytes(source, 'cat-file', '--batch-check', requests=requests))
+    objects = []
+    total = 0
     for name in names:
-        header = re.fullmatch(rb'blob ([0-9]+)\n', data.readline())
-        if not header:
-            raise ValueError('Missing runtime blob: ' + name)
-        size = int(header[1])
+        row = re.fullmatch(rb'([0-9a-f]{40}) blob ([0-9]+)\n', metadata.readline())
+        if not row:
+            raise ValueError('Invalid runtime blob metadata: ' + name)
+        size = int(row[2])
+        if size > MAX_BLOB_BYTES:
+            raise ValueError(f'Runtime file exceeds {MAX_BLOB_BYTES} bytes: {name}')
+        total += size
+        if total > MAX_BATCH_BYTES:
+            raise ValueError(f'Runtime aggregate exceeds {MAX_BATCH_BYTES} bytes at {name}')
+        objects.append((row[1], size))
+    if metadata.read(1):
+        raise ValueError('Unexpected runtime blob metadata')
+
+    requests = b''.join(oid + b'\n' for oid, _ in objects)
+    # Each record adds the ASCII header "blob <size>\n" and one trailing LF.
+    framed_size = total + sum(7 + len(str(size)) for _, size in objects)
+    data = io.BytesIO(git_bytes(source, 'cat-file', '--batch=%(objecttype) %(objectsize)',
+                                requests=requests, max_bytes=framed_size))
+    for name, (_, size) in zip(names, objects):
+        if data.readline() != b'blob %d\n' % size:
+            raise ValueError('Unexpected runtime blob header: ' + name)
         blob = data.read(size)
         if len(blob) != size or data.read(1) != b'\n':
             raise ValueError('Incomplete runtime blob: ' + name)

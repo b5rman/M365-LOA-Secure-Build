@@ -1,5 +1,6 @@
 from pathlib import Path
 import copy, json, subprocess, tempfile, unittest
+from unittest import mock
 import source_compatibility as contract
 
 class ContractTests(unittest.TestCase):
@@ -31,6 +32,57 @@ class ContractTests(unittest.TestCase):
         self.git('init','-q');self.git('config','user.name','Fixture');self.git('config','user.email','fixture@example.invalid')
         self.git('add','.');self.git('commit','-qm','fixture')
         return self.git('rev-parse','HEAD')
+
+    def test_runtime_blob_limits_before_fetch(self):
+        names = ['a.bin', 'b.bin', 'empty.bin']
+        payloads = [b'a\x00\nb', b'a\x00\nb', b'']
+        for name, payload in zip(names, payloads):
+            (self.root/name).write_bytes(payload)
+        commit = self.commit()
+        # Count two paths to the same object twice. Neither failure may fetch payloads.
+        for single, total, expected in [(3, 8, 'a.bin'), (4, 7, 'aggregate')]:
+            with self.subTest(single=single, total=total), \
+                    mock.patch.object(contract, 'MAX_BLOB_BYTES', single), \
+                    mock.patch.object(contract, 'MAX_BATCH_BYTES', total), \
+                    mock.patch.object(contract, 'git_bytes', wraps=contract.git_bytes) as git:
+                with self.assertRaisesRegex(ValueError, expected):
+                    list(contract.revision_blobs(self.root, commit, names))
+                self.assertEqual(git.call_count, 1)
+                self.assertTrue(git.call_args.args[2].startswith('--batch-check'))
+        with mock.patch.object(contract, 'MAX_BLOB_BYTES', 4), \
+                mock.patch.object(contract, 'MAX_BATCH_BYTES', 8):
+            self.assertEqual(list(contract.revision_blobs(self.root, commit, names)),
+                             list(zip(names, payloads)))
+
+    def test_runtime_blob_invalid_metadata(self):
+        oid = b'a'*40
+        row = oid + b' blob 4\n'
+        for reply in [b'', b'path missing\n', oid+b' tree 4\n', oid+b' blob -1\n', row*2]:
+            with self.subTest(reply=reply), mock.patch.object(contract, 'git_bytes', return_value=reply) as git:
+                with self.assertRaisesRegex(ValueError, 'metadata'):
+                    list(contract.revision_blobs(self.root, 'b'*40, ['a.bin']))
+                self.assertEqual(git.call_count, 1)
+
+    def test_runtime_blob_wrong_reply(self):
+        oid = b'a'*40
+        metadata = oid+b' blob 4\n'
+        for reply in [b'blob 5\n12345\n', b'blob 4\n123', b'blob 4\n1234\nextra']:
+            with self.subTest(reply=reply), mock.patch.object(contract, 'git_bytes',
+                    side_effect=[metadata, reply]) as git:
+                with self.assertRaises(ValueError):
+                    list(contract.revision_blobs(self.root, 'b'*40, ['a.bin']))
+                self.assertEqual(git.call_args.kwargs['requests'], oid+b'\n')
+                self.assertEqual(git.call_args.kwargs['max_bytes'], len(b'blob 4\n1234\n'))
+
+    def test_requested_git_output_bound_includes_framing(self):
+        reply = b'blob 4\n1234\n'
+        result = subprocess.CompletedProcess([], 0, stdout=reply)
+        with mock.patch.object(subprocess, 'run', return_value=result):
+            for limit in (0, len(reply)-1):
+                with self.subTest(limit=limit), self.assertRaisesRegex(ValueError, 'Git output'):
+                    contract.git_bytes(self.root, 'cat-file', requests=b'oid\n', max_bytes=limit)
+            self.assertEqual(contract.git_bytes(self.root, 'cat-file', requests=b'oid\n',
+                                                max_bytes=len(reply)), reply)
 
     def test_v1_cannot_claim_review_support(self):
         self.doc['capabilities'] = {'consultantReview': {'version': 1, 'privateSchema': 1,
