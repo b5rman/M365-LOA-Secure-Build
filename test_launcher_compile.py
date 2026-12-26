@@ -76,6 +76,11 @@ function Get-QueueRoot($tenant) {
     @{TenantId=$tenant} | ConvertTo-Json | Set-Content -LiteralPath $config -Encoding utf8BOM
     $scope.Invoke($null,@([string]$config))
 }
+foreach ($bad in '[]','null','"customer"','42','true') {
+    Set-Content -LiteralPath $config -Value $bad
+    try { $scope.Invoke($null,@([string]$config)); throw 'Expected a recoverable configuration error' }
+    catch { if ($_.Exception.GetBaseException() -isnot [IO.InvalidDataException]) { throw } }
+}
 $id=[guid]::NewGuid().ToString()
 $first=Get-QueueRoot $id
 if ($first -ne (Get-QueueRoot $id.ToUpperInvariant()) -or $first -eq (Get-QueueRoot ([guid]::NewGuid().ToString()))) {

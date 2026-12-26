@@ -207,7 +207,7 @@ def run_release(args):
             if read_json(build/'source-runtime-contract.json')['capabilities']!=configuration['capabilities']:
                 raise ReleaseError('Review capability changed after export')
             provenance['capabilities']=configuration['capabilities']
-            provenance['review_menu_version']=1
+            provenance['review_menu_version']=configuration['review_menu_version']
         candidate=run/'candidate'; public=candidate/'M365-LOA-Secure'; public.mkdir(parents=True)
         sources={'M365-LOA.exe':build/'release-publish/M365-LOA.exe','README.md':build/'COLLEAGUE-README.md','INSTRUCTIONS.html':build/'INSTRUCTIONS.html',
                  'LICENSE':checkout/'LICENSE','App registration/LOA-App-Registration-Setup.ps1':checkout/'App registration/LOA-App-Registration-Setup.ps1',

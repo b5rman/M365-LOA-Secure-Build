@@ -83,6 +83,27 @@ def check_guide(test,path,review,included):
         test.assertLess(page.index('Generate updated reports'),page.index('<h2 id="open-the-reports"'))
 
 class LicenceReleaseTests(unittest.TestCase):
+    def test_command_based_review_guide(self):
+        with tempfile.TemporaryDirectory() as temp:
+            tool,build=guide_fixture(temp)
+            apply_licence_contract(tool,build,CAPABILITY)
+            guide=build/'COLLEAGUE-README.md'
+            text=guide.read_text(encoding='utf-8')
+            commands='-ConsultantReviewRoot --validate-review --apply-review Review queue ConsultantReview.xlsx'
+            guide.write_text(text[:text.index('## Run')]+ '## Run\n\n'+commands+'\n\n'+
+                             text[text.index('## Open the reports'):],encoding='utf-8')
+            metadata={'capabilities':{'consultantReview':CAPABILITY},'runtime_contract':'loa-runtime-v2'}
+            release=build/'release-input.json'
+            release.write_text(json.dumps(metadata))
+            render=runpy.run_path(str(build/'render-instructions.py'))['render']
+            page=render().read_text(encoding='utf-8')
+            self.assertIn('--apply-review',page)
+            self.assertNotIn('href="#consultant-review"',page)
+            self.assertIn('href="#run">Run audit',page)
+            for version in (1,True,None,2):
+                release.write_text(json.dumps(dict(metadata,review_menu_version=version)))
+                with self.assertRaises(ValueError):render()
+
     def test_menu_guide(self):
         with tempfile.TemporaryDirectory() as temp:
             path=guide_zip(Path(temp),True)

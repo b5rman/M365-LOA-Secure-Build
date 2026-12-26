@@ -91,6 +91,8 @@ internal static partial class Program
             if (stream.Length > 1024 * 1024) throw new InvalidDataException("Unexpected connection file size.");
             using var reader = new StreamReader(stream, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
             using var document = JsonDocument.Parse(reader.ReadToEnd());
+            if (document.RootElement.ValueKind != JsonValueKind.Object)
+                throw new InvalidDataException("Expected a customer connection object.");
             foreach (var field in document.RootElement.EnumerateObject())
             {
                 if (!field.Name.Equals("TenantId", StringComparison.OrdinalIgnoreCase)) continue;

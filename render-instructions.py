@@ -18,8 +18,14 @@ def render():
         raise ValueError('Resolve the release capability before rendering the guide')
     release = json.loads((ROOT / 'release-input.json').read_text(encoding='utf-8'))
     review = 'capabilities' in release
-    markers = ('Start new assessment', 'Continue an existing review', 'ConsultantReview.xlsx', 'Review queue')
-    if any(source.count(marker) != int(review) for marker in markers):
+    menu = 'review_menu_version' in release
+    if menu and (not review or type(release['review_menu_version']) is not int or release['review_menu_version'] != 1):
+        raise ValueError('Unsupported review menu version')
+    expected = {'Review queue': review, 'ConsultantReview.xlsx': review,
+                'Start new assessment': menu, 'Continue an existing review': menu}
+    for command in ('-ConsultantReviewRoot', '--validate-review', '--apply-review'):
+        expected[command] = review and not menu
+    if any(source.count(marker) != count for marker, count in expected.items()):
         raise ValueError('Operating guide disagrees with verified runtime')
     md = MarkdownIt('commonmark', {'html': False}).enable('table')
     tokens = md.parse(source)
@@ -48,7 +54,7 @@ def render():
     labels = ['Prerequisites', 'App registration', 'Power BI access', 'Certificate', 'Run audit', 'Reports']
     targets = ['prerequisites', 'customer-app-registration', 'required-enable-power-bi-admin-api-access',
                'required-import-the-customer-certificate-before-running-an-audit', 'run', 'open-the-reports']
-    if review:
+    if menu:
         labels[4:6] = ['Run assessment', 'Consultant review', 'Customer reports']
         targets.insert(5, 'consultant-review')
     if labels[-1] == 'Licence':
@@ -60,7 +66,7 @@ def render():
         pieces.append(f'<section class="card guide-section" aria-labelledby="{slug}">')
         pieces.append(f'<div class="section-step" aria-hidden="true">STEP {position + 1:02d}</div>')
         section = md.renderer.render(tokens[start:stop], md.options, {})
-        table_label = 'Review results and next steps' if slug == 'consultant-review' else 'Common audit parameters'
+        table_label = 'Review results and next steps' if slug == ('consultant-review' if menu else 'open-the-reports') else 'Common audit parameters'
         pieces.append(section.replace('<table>', f'<div class="table-wrap" role="region" aria-label="{table_label}" tabindex="0"><table>'))
         pieces.append('</section>')
         nav.append(f'<a class="tab-btn" href="#{slug}">{html.escape(labels[position])}</a>')
@@ -83,7 +89,7 @@ def render():
     values = {
         'SUMMARY': ('Start an assessment, check any private questions and share the three customer reports.'
                     if review else 'Set up the customer, run the audit and review the findings before sharing the reports.'),
-        'REPORT_LABEL': 'Customer reports',
+        'REPORT_LABEL': 'Reports and optional review' if review and not menu else 'Customer reports',
         'TITLE': html.escape(title),
         'THEME_TOKENS': dark + '\n' + light,
         'FONTS': (ROOT / 'instructions-fonts.css').read_text(encoding='utf-8'),
