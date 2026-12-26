@@ -53,10 +53,20 @@ def source_suite_command(source,output,build,pwsh='pwsh'):
     checks += ["if(-not @(& dotnet --list-sdks | Where-Object {$_ -match '^10\\.'}).Count){throw '.NET 10 SDK is required'}"]
     script=output.parent/'prerequisites.ps1'; script.write_text('\n'.join(checks),encoding='utf-8')
     runner=output.parent/'run-source-tests.ps1'
+    # Each shard starts a fresh pwsh. Set its native stdout decoder before Pester
+    # captures UTF-8 output from Node, including when the GUI has no console.
+    worker=output.parent/'run-source-worker.ps1'
+    worker.write_text("""param([Parameter(Mandatory)][string]$JobPath)
+$ErrorActionPreference='Stop'
+[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+& $env:LOA_SOURCE_WORKER -JobPath $JobPath
+exit $LASTEXITCODE
+""",encoding='utf-8')
     literals=','.join("'"+n+'='+v+"'" for n,v in pins.items() if n!='Pester')
     # Parameters carry paths as data; generated code contains only validated module names/versions.
     runner.write_text("param($Source,$Output)\n$ErrorActionPreference='Stop'\n"+
-        f"& (Join-Path $Source 'tools/Invoke-LoaSuite.ps1') -Shards 3 -PesterVersion '{pins['Pester']}' -PinnedModule @({literals}) -OutputDirectory $Output\nexit $LASTEXITCODE\n",encoding='utf-8')
+        "$env:LOA_SOURCE_WORKER = Join-Path $Source 'tools/LoaSuite.Worker.ps1'\n"+
+        f"& (Join-Path $Source 'tools/Invoke-LoaSuite.ps1') -WorkerPath (Join-Path $PSScriptRoot 'run-source-worker.ps1') -Shards 3 -PesterVersion '{pins['Pester']}' -PinnedModule @({literals}) -OutputDirectory $Output\nexit $LASTEXITCODE\n",encoding='utf-8')
     node_setup=output.parent/'install-source-node-deps.ps1'
     node_setup.write_text("param([string]$Source,[ValidatePattern('^[0-9]+\\.[0-9]+\\.[0-9]+$')][string]$DocxVersion)\n$ErrorActionPreference='Stop'\n& npm install --prefix $Source --no-save --package-lock=false --ignore-scripts --no-audit --no-fund ('docx@'+$DocxVersion)\nif($LASTEXITCODE -ne 0){throw 'Source Node dependency installation failed'}\n",encoding='utf-8')
     return {'preflight':[pwsh,'-NoProfile','-File',str(script)],
@@ -74,7 +84,7 @@ def validate_node_dependencies(source,expected):
     return expected
 
 
-def validate_suite(path,expected_files):
+def validate_suite(path,expected_files,source=None):
     result=read_json(path)
     if result.get('Verdict')!='PASS' or any(result.get(k)!=0 for k in ['Failed','NotRun','Inconclusive']) or result.get('Total',0)<=0:
         raise ReleaseError('Source test suite did not complete cleanly')
@@ -92,7 +102,10 @@ def validate_suite(path,expected_files):
         for node in ET.parse(xml).iter('test-case'):
             if node.get('result') in ('Skipped','Ignored','Inconclusive') or node.get('executed')=='False':
                 text=' '.join(node.itertext()); name=node.get('fullname') or node.get('name','')
-                optional=(name.startswith(('docx brand --','tests/js -- the Node test suite for the two docx generators.'))
+                # The local demo utility is gitignored and absent in a clean release clone.
+                demo_unavailable=(name=='Reviewed account in the emitted heatmap.omits reviewed free text from the static demo utility output'
+                                  and source is not None and source.is_dir() and not (source/'anonymize_heatmap.py').exists())
+                optional=(demo_unavailable or name.startswith(('docx brand --','tests/js -- the Node test suite for the two docx generators.'))
                           or (name.startswith('M365-AssessmentDoc.ps1 --') and 'Word page' in name)
                           or name=='Complete-LoaWordDocument -- the Word refresh (LOA_TEST_WORD=1 only).fills the Table of Contents, clears the update-fields flag and the dirty marker, and stamps Word as the application'
                           or name=='Invoke-LoaScriptAnalysis contract.rejects an explicit symbolic-link file when the host grants link privilege'

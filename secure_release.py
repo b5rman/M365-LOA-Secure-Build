@@ -177,7 +177,7 @@ def run_release(args):
         state['steps'].append(run_step('source-node-dependencies',command['node_setup'],checkout,logs,env))
         state['source_node_dependencies']=validate_node_dependencies(checkout,command['node_dependencies'])
         state['steps'].append(run_step('source-tests',command['suite'],checkout,logs,env))
-        source_result=validate_suite(run/'source-tests/suite-result.json',len(list((checkout/'tests').rglob('*.Tests.ps1'))))
+        source_result=validate_suite(run/'source-tests/suite-result.json',len(list((checkout/'tests').rglob('*.Tests.ps1'))),checkout)
         if source_result.get('Receipt',{}).get('Commit')!=commit or git(checkout,'diff','HEAD','--'):
             raise ReleaseError('Source suite changed its selected source revision or tracked inputs')
         env['LOA_BUILD_CACHE_ROOT']=str(tool); env['PYTHONPATH']=str(tool/'test-deps')+os.pathsep+env.get('PYTHONPATH','')

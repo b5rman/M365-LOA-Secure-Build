@@ -74,7 +74,7 @@ Open the [Microsoft Entra admin center](https://entra.microsoft.com/) in the cus
 
 If the console says **Power BI admin APIs unavailable** or **Power BI activity rightsizing skipped**, have the customer administrator recheck the tenant, application membership and saved setting above. A successful `--check` does not confirm Power BI access.
 
-After correcting access and allowing time for the change to take effect, start a new audit using the command in [Run](#run). Confirm the Power BI warning is gone. If it persists, send the error and the run's log from `working` to the person who supplied the tool.
+After correcting access and allowing time for the change to take effect, start a new audit as described in [Run](#run). If the Power BI warning persists, remove customer and account details from the warning and share it with internal support.
 
 ## Required: import the customer certificate before running an audit
 
@@ -115,7 +115,7 @@ A console window opens and the normal **90-day audit starts automatically**. You
 - Confirm that the **connected tenant** shown in the console is the intended customer. If it is wrong, stop with **Ctrl+C** and obtain the correct customer connection package before restarting.
 - Leave the window open until the audit completes. The console shows audit stages and report downloads; during longer operations, an elapsed-time message appears every **3 minutes**.
 - Audit-log collection normally waits for results for **up to 90 minutes** and finishes earlier when the searches are complete; a request already in progress can take longer. Allow it to finish and review any warnings about incomplete collection.
-- Follow any action requested by a warning or error. If help is needed, provide the message and the run's log from `working` to the person who supplied the tool.
+- Follow any action requested by a warning or error. If you need help, contact internal support. Share only the relevant message or log excerpt after removing customer and account details.
 
 The console window **stays open after the audit finishes or reports an error**, so you can read the messages and report location. When you are done, close it with the **X**, or press **Enter** at **“Press Enter to close this window.”**
 
@@ -145,8 +145,13 @@ Open these three files:
 - **`M365_LicenseAssessment_<timestamp>.xlsx`** — open in Excel or a compatible spreadsheet application.
 - **`M365_RemediationPlan_<timestamp>.html`** — open in a browser.
 
-Use the reports from the latest completed run. Check that all three files were created and review any warnings before sharing them. If collection or report generation failed, resolve the reported issue and rerun the audit.
+### Review findings before sharing
 
-The adjacent `working` folder contains the run log for troubleshooting. Your customer reports are in `deliverables`.
+1. **Check the run.** Confirm the customer and reporting period. Open all three files from the same run and check the console for collection warnings. If collection or report generation failed, resolve the issue and rerun the audit.
+2. **Investigate findings marked Review.** Read the account assessment and check what evidence is missing. For example, an account with no recorded calls may still need its phone number for incoming calls. Ask the service owner before recommending removal.
+3. **Record what you verified.** Keep dated evidence and consultant notes in a private location. If several accounts share a finding, check which accounts the answer covers. Keep any remaining uncertainty visible when discussing the recommendation.
+4. **Check the financial impact.** If the evidence could change a saving or compliance cost, reconcile the amount before presenting it to the customer. Editing the assessment workbook does not update the HTML reports.
+
+Share only the customer reports from `deliverables`. Keep the adjacent `working` folder, run log and private review notes internal.
 
 The existing `LICENSE` terms apply.

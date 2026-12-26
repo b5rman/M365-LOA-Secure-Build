@@ -183,6 +183,13 @@ class ReleaseTests(unittest.TestCase):
         for name in ['Complete-LoaWordDocument -- the Word refresh (LOA_TEST_WORD=1 only).fills the Table of Contents, clears the update-fields flag and the dirty marker, and stamps Word as the application', 'Invoke-LoaScriptAnalysis contract.rejects an explicit symbolic-link file when the host grants link privilege']:
             xml.write_text('<test-results><test-case result="Skipped" name="'+name+'" /></test-results>')
             validate_suite(path,1)
+        demo='Reviewed account in the emitted heatmap.omits reviewed free text from the static demo utility output'
+        xml.write_text(f'<test-results><test-case result="Ignored" executed="False" name="{demo}" /></test-results>')
+        source=self.root/'source'
+        source.mkdir()
+        validate_suite(path,1,source)
+        (source/'anonymize_heatmap.py').touch()
+        with self.assertRaises(release.ReleaseError): validate_suite(path,1,source)
         xml.write_text('<test-results><test-case result="Skipped" name="Required audit collection produces docx evidence" /></test-results>')
         with self.assertRaises(release.ReleaseError): validate_suite(path,1)
 
