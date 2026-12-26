@@ -33,7 +33,15 @@ try {
         if($result.ExitCode -isnot [int] -or $result.ExitCode -notin 0,1,2){throw 'Invalid review outcome.'}
         Write-Host ("Review {0}. Revision {1}. Confirmed {2}. Open {3}. Conflicts {4}." -f
             $result.Outcome,$result.Revision,$result.Confirmed,$result.Open,$result.Conflicts)
+        if($result.ExitCode -eq 0 -and $request.Operation -eq 'Validate' -and
+           ($result.Outcome -notin 'Validated','Unchanged' -or $result.Conflicts)){
+            throw 'Unexpected validation result.'
+        }
         if($result.ExitCode -eq 0 -and $result.Target){Write-Host $result.Target}
+        if($result.ExitCode -eq 0 -and $request.Operation -eq 'Apply'){
+            if($result.Outcome -eq 'Published'){Write-Host 'Check the three reports in the folder above before sharing.'}
+            else {Write-Host 'No new reports were generated. Check the last published set or the originals.'}
+        }
         exit $result.ExitCode
     }
     $entryBlock=Get-LoaMemoryScript $launch.Entry

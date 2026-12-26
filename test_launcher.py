@@ -69,6 +69,9 @@ class ReviewBootstrapTests(unittest.TestCase):
 function Invoke-LoaConsultantReview {
     param($Operation,$ConsultantReviewFolder,$Destination,$SupersedeRevision,$CorrectionReason)
     if (Test-Path -LiteralPath (Join-Path $global:LoaMemoryRoot 'LOA-Connection.json')) { throw 'Read tenant config' }
+    if ($Operation -eq 'Validate' -and $ConsultantReviewFolder -eq 'unexpected') {
+        return [pscustomobject]@{ExitCode=0; Outcome='Restricted'; Conflicts=1}
+    }
     if ($Operation -eq 'Validate' -and $ConsultantReviewFolder -eq 'quoted folder') {
         return [pscustomobject]@{ExitCode=0; Outcome='Validated'}
     }
@@ -110,6 +113,16 @@ exit 1
             result=subprocess.run([os.environ.get('LOA_BUILD_PWSH','pwsh'),'-NoProfile','-Command',script],
                                   cwd=root,capture_output=True,timeout=40)
             self.assertEqual(result.returncode,0,result.stderr)
+
+    def test_unexpected_validation_cannot_authorize_publication(self):
+        payload,_=self.synthetic_payload()
+        header=dict(RuntimeRoot=str(BUILD),Entry='Review',ReviewVersion=1,
+                    Review=dict(Operation='Validate',ConsultantReviewFolder='unexpected'))
+        data=b''.join(struct.pack('<i',len(part))+part for part in (json.dumps(header).encode(),payload))
+        result=subprocess.run([os.environ.get('LOA_BUILD_PWSH','pwsh'),'-NoProfile','-File',BUILD/'bootstrap.ps1'],
+                              input=data,capture_output=True,timeout=40)
+        self.assertEqual(result.returncode,1)
+        self.assertIn(b'Review could not be completed',result.stderr)
 
     def test_typed_review_dispatch(self):
         payload,_=self.synthetic_payload()

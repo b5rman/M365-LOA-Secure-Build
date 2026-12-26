@@ -18,7 +18,7 @@ def render():
         raise ValueError('Resolve the release capability before rendering the guide')
     release = json.loads((ROOT / 'release-input.json').read_text(encoding='utf-8'))
     review = 'capabilities' in release
-    markers = ('-ConsultantReviewRoot', '--validate-review', '--apply-review', 'Review queue')
+    markers = ('Start new assessment', 'Continue an existing review', 'ConsultantReview.xlsx', 'Review queue')
     if any(source.count(marker) != int(review) for marker in markers):
         raise ValueError('Operating guide disagrees with verified runtime')
     md = MarkdownIt('commonmark', {'html': False}).enable('table')
@@ -48,6 +48,9 @@ def render():
     labels = ['Prerequisites', 'App registration', 'Power BI access', 'Certificate', 'Run audit', 'Reports']
     targets = ['prerequisites', 'customer-app-registration', 'required-enable-power-bi-admin-api-access',
                'required-import-the-customer-certificate-before-running-an-audit', 'run', 'open-the-reports']
+    if review:
+        labels[4:6] = ['Run assessment', 'Consultant review', 'Customer reports']
+        targets.insert(5, 'consultant-review')
     if labels[-1] == 'Licence':
         targets.append('licence-key-required')
     if [slug for _, slug, _ in headings] != targets or len(labels) != len(targets):
@@ -57,7 +60,7 @@ def render():
         pieces.append(f'<section class="card guide-section" aria-labelledby="{slug}">')
         pieces.append(f'<div class="section-step" aria-hidden="true">STEP {position + 1:02d}</div>')
         section = md.renderer.render(tokens[start:stop], md.options, {})
-        table_label = 'Review results and next steps' if slug == 'open-the-reports' else 'Common audit parameters'
+        table_label = 'Review results and next steps' if slug == 'consultant-review' else 'Common audit parameters'
         pieces.append(section.replace('<table>', f'<div class="table-wrap" role="region" aria-label="{table_label}" tabindex="0"><table>'))
         pieces.append('</section>')
         nav.append(f'<a class="tab-btn" href="#{slug}">{html.escape(labels[position])}</a>')
@@ -78,9 +81,9 @@ def render():
     light = re.search(r':root\[data-theme="light"\]\{[\s\S]*?\n\}', heatmap).group()
     logo = re.search(r'<img\s+src="(data:image/[^"]+)"\s+alt="EASI"', heatmap).group(1)
     values = {
-        'SUMMARY': ('Set up the customer, run the audit and optionally review answers before sharing the reports.'
+        'SUMMARY': ('Start an assessment, check any private questions and share the three customer reports.'
                     if review else 'Set up the customer, run the audit and review the findings before sharing the reports.'),
-        'REPORT_LABEL': 'Reports and optional review' if review else 'Customer reports',
+        'REPORT_LABEL': 'Customer reports',
         'TITLE': html.escape(title),
         'THEME_TOKENS': dark + '\n' + light,
         'FONTS': (ROOT / 'instructions-fonts.css').read_text(encoding='utf-8'),

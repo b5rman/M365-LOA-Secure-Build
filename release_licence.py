@@ -38,14 +38,15 @@ def apply_licence_contract(tool,build,review_capability=None):
     guide=build/'COLLEAGUE-README.md'
     source=guide.read_text(encoding='utf-8-sig')
     if '## Licence key required' in source:raise ValueError('Duplicate licence section')
-    for section in ('run','reports'):
+    for section in ('run','reports','legacy','legacy-wait'):
         start=f'<!-- review-{section} -->'
         end=f'<!-- end-review-{section} -->'
         if source.count(start)!=1 or source.count(end)!=1 or source.index(start)>source.index(end):
             raise ValueError('Operating guide review anchor changed')
         before,body=source.split(start)
         body,after=body.split(end)
-        source=before+(body.strip()+'\n' if review else '')+after
+        include = not review if section.startswith('legacy') else review
+        source=before+(body.strip()+'\n' if include else '')+after
     guide.write_text(source.rstrip()+'\n\n## Licence key required\n\nPlace the separately supplied `LOA-Licence.key` beside `M365-LOA.exe`. '+connection+' The key is deliberately excluded from the ZIP.\n',encoding='utf-8')
     renderer=build/'render-instructions.py'; text=renderer.read_text(encoding='utf-8-sig')
     anchor="'Run audit', 'Reports']"

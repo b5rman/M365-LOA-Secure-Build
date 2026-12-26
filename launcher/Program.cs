@@ -73,15 +73,154 @@ internal static partial class Program
         return new(apply ? "Apply" : "Validate", folder, options.GetValueOrDefault("-destination"), revision, reason);
     }
 
+    private static string? Prompt(string message)
+    {
+        Console.Write(message);
+        string? value = Console.ReadLine()?.Trim();
+        if (cancelled) throw new OperationCanceledException();
+        return value;
+    }
+
+    private static string DefaultReviewRoot()
+    {
+        string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        if (!Path.IsPathFullyQualified(local) || !Path.IsPathFullyQualified(AppContext.BaseDirectory))
+            throw new IOException("Windows local storage is unavailable. Use a local Windows profile.");
+        // Scope the queue to this extracted customer folder. LOA enforces the
+        // fixed-drive, unsynced-path and private ACL checks when capturing a run.
+        string install = Path.GetFullPath(AppContext.BaseDirectory).ToUpperInvariant();
+        string id = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(install)))[..16];
+        return Path.Combine(local, "M365-LOA-Reviews-" + id);
+    }
+
+    private static int ReviewMenu(string root, Func<string[], int> run)
+    {
+        Console.WriteLine("M365 License Optimization Assessment\n");
+        Console.WriteLine("  1  Start new assessment (reports and private review workbook)");
+        Console.WriteLine("  2  Continue an existing review");
+        Console.WriteLine("  3  Check installation");
+        Console.WriteLine("  4  Start assessment without a review workbook");
+        Console.WriteLine("  Q  Exit\n");
+        while (true)
+        {
+            switch (Prompt("Choose 1, 2, 3, 4 or Q: ")?.ToUpperInvariant())
+            {
+                case "1":
+                    Console.WriteLine("Private reviews for this package: " + root);
+                    Console.WriteLine("Keep the private folder shown at completion. Share only the three customer reports.");
+                    return run(["-ConsultantReviewRoot", root]);
+                case "2": return ContinueReview(root, run);
+                case "3": return run(["--check"]);
+                case "4": return run(["-OutputProfile", "Secure"]);
+                case null: case "Q": return 0;
+            }
+        }
+    }
+
+    private static int ContinueReview(string root, Func<string[], int> run)
+    {
+        for (DirectoryInfo? dir = new(root); dir != null; dir = dir.Parent)
+            if (dir.Exists && (dir.Attributes & FileAttributes.ReparsePoint) != 0)
+                throw new IOException("Linked review folders are unsupported.");
+        var folders = new DirectoryInfo(root);
+        var runs = folders.Exists ? folders.EnumerateDirectories()
+            .Where(d => (d.Attributes & FileAttributes.ReparsePoint) == 0 &&
+                        Guid.TryParseExact(d.Name, "N", out _) &&
+                        File.Exists(Path.Combine(d.FullName, "ConsultantReview.xlsx")))
+            .OrderByDescending(d => d.CreationTimeUtc).ToArray() : Array.Empty<DirectoryInfo>();
+        if (runs.Length == 0)
+        {
+            Console.WriteLine("No private workbooks found. Use the same Windows account and extracted folder as the original assessment.");
+            return 0;
+        }
+        Console.WriteLine("Match the date and folder ID to your assessment. Save and close Excel first.");
+        for (int i = 0; i < runs.Length; i++)
+            Console.WriteLine($"  {i + 1}  {runs[i].CreationTime:yyyy-MM-dd HH:mm}  {runs[i].Name}");
+        string? choice = Prompt("Review number (Enter to cancel): ");
+        if (!int.TryParse(choice, out int index) || index < 1 || index > runs.Length)
+        {
+            Console.WriteLine("No review selected.");
+            return 0;
+        }
+        var selected = runs[index - 1];
+        string folder = selected.FullName;
+        string destination = root + "-reviewed-" + selected.Name;
+        Console.WriteLine("Checking " + Path.Combine(folder, "ConsultantReview.xlsx"));
+        int validation = run(["--validate-review", "-ConsultantReviewFolder", folder]);
+        if (validation != 0)
+        {
+            Console.WriteLine(validation == 2
+                ? "Check restricted or conflicting evidence with the assessment owner before sharing reports."
+                : "Close Excel and check the workbook and matching package. For an interrupted update, contact internal support.");
+            Console.WriteLine("No updated reports were requested.");
+            return validation;
+        }
+
+        string[] apply = ["--apply-review", "-ConsultantReviewFolder", folder, "-Destination", destination];
+        Console.WriteLine("Updated reports go to " + destination);
+        string? answer = Prompt("Generate updated reports? Y = yes, C = correct a previous answer, Enter = cancel: ");
+        if (string.Equals(answer, "C", StringComparison.OrdinalIgnoreCase))
+        {
+            string? number = Prompt("Current revision shown above: ");
+            string? reason = Prompt("Brief reason (no customer details): ");
+            if (!int.TryParse(number, out int revision) || revision < 1 || reason is not { Length: >= 3 and <= 500 })
+            {
+                Console.WriteLine("A positive revision and a reason of 3 to 500 characters are required.");
+                return 1;
+            }
+            apply = [.. apply, "-SupersedeRevision", number, "-CorrectionReason", reason];
+            answer = Prompt("Publish this correction? Y = yes, Enter = cancel: ");
+        }
+        if (!string.Equals(answer, "Y", StringComparison.OrdinalIgnoreCase))
+        {
+            Console.WriteLine("Cancelled. No reports changed.");
+            return 0;
+        }
+        int status = run(apply);
+        if (status != 0)
+            Console.WriteLine("Check the result before sharing. For a previous confirmed answer use C. For an interrupted update contact internal support.");
+        return status;
+    }
+
     public static int Main(string[] args)
     {
-        // Capture ownership before PowerShell joins the console. A shell-launched
-        // command already shares its console and must return without prompting.
+        // Capture ownership before PowerShell joins the console.
         bool keepConsoleOpen = args.Length == 0 && OwnsConsole();
+        Console.CancelKeyPress += (_, e) => { cancelled = true; e.Cancel = true; };
+        try
+        {
+            bool enabled = false;
+            EnableReview(ref enabled);
+            if (enabled && args.Length == 0 && !Console.IsInputRedirected &&
+                !Console.IsOutputRedirected && !Console.IsErrorRedirected)
+                return ReviewMenu(DefaultReviewRoot(), Execute);
+            return Execute(args);
+        }
+        catch (OperationCanceledException) { return 130; }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine("LOA menu: " + ex.Message);
+            return 1;
+        }
+        finally
+        {
+            if (keepConsoleOpen)
+            {
+                try
+                {
+                    Console.WriteLine("\nPress Enter to close this window.");
+                    Console.ReadLine();
+                }
+                catch (Exception ex) when (ex is IOException or InvalidOperationException or ObjectDisposedException) { }
+            }
+        }
+    }
+
+    private static int Execute(string[] args)
+    {
         string? runtime = null;
         string? runtimeParent = null;
         int exitCode = 1;
-        Console.CancelKeyPress += (_, e) => { cancelled = true; e.Cancel = true; };
         try
         {
             bool reviewEnabled = false;
@@ -94,6 +233,7 @@ internal static partial class Program
                 Console.WriteLine("Outputs: heatmap HTML, customer Excel and remediation HTML.");
                 if (reviewEnabled)
                 {
+                    Console.WriteLine("Open without arguments in an interactive console for the assessment and review menu.");
                     Console.WriteLine("Audit with private review: -ConsultantReviewRoot <path>");
                     Console.WriteLine("--validate-review -ConsultantReviewFolder <path>");
                     Console.WriteLine("--apply-review -ConsultantReviewFolder <path> -Destination <path> [-SupersedeRevision <int> -CorrectionReason <text>]");
@@ -247,20 +387,6 @@ internal static partial class Program
                     Console.Error.WriteLine($"LOA cleanup could not remove {runtime}: {ex.Message}");
                     Console.Error.WriteLine("After the audit has stopped, remove that temporary runtime folder manually.");
                     if (exitCode == 0) exitCode = 1;
-                }
-            }
-            if (keepConsoleOpen)
-            {
-                try
-                {
-                    Console.WriteLine();
-                    Console.WriteLine("Press Enter to close this window.");
-                    Console.ReadLine();
-                }
-                catch (Exception ex) when (ex is IOException or InvalidOperationException or ObjectDisposedException)
-                {
-                    // The window may already have been closed. Preserve the audit's
-                    // exit code; runtime cleanup has completed before this prompt.
                 }
             }
         }

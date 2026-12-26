@@ -25,7 +25,7 @@ def guide_zip(root,review):
     licensing=apply_licence_contract(tool,build,CAPABILITY if review else None)
     metadata={'product':'M365-LOA Secure','version':'1.0.0','licensing':licensing,
               'runtime_contract':'loa-runtime-v2' if review else 'loa-runtime-v1'}
-    if review:metadata['capabilities']={'consultantReview':CAPABILITY}
+    if review:metadata.update(capabilities={'consultantReview':CAPABILITY},review_menu_version=1)
     (build/'release-input.json').write_text(json.dumps(metadata))
     runpy.run_path(str(build/'render-instructions.py'))['render']()
     package=root/'candidate/M365-LOA-Secure'
@@ -45,17 +45,19 @@ def check_guide(test,path,review,included):
         page=archive.read('M365-LOA-Secure/INSTRUCTIONS.html').decode()
     test.assertEqual(readme.count('## Licence key required'),1)
     test.assertEqual(page.count('<h2 id="licence-key-required">Licence key required</h2>'),1)
-    subtitle=('Set up the customer, run the audit and optionally review answers before sharing the reports.'
+    subtitle=('Start an assessment, check any private questions and share the three customer reports.'
               if review else 'Set up the customer, run the audit and review the findings before sharing the reports.')
     test.assertIn(f'<p class="subtitle">{subtitle}</p>',page)
-    label='Reports and optional review' if review else 'Customer reports'
+    label='Customer reports'
     test.assertIn(f'href="#open-the-reports"><span class="label">{label}</span>',page)
     test.assertIn('internal support',page)
     tabs=re.findall(r'<a class="tab-btn[^"]*" href="#([^"]+)"[^>]*>([^<]+)</a>',page)
     test.assertEqual(tabs,[('overview','Overview'),('prerequisites','Prerequisites'),
         ('customer-app-registration','App registration'),('required-enable-power-bi-admin-api-access','Power BI access'),
         ('required-import-the-customer-certificate-before-running-an-audit','Certificate'),
-        ('run','Run audit'),('open-the-reports','Reports'),('licence-key-required','Licence')])
+        ('run','Run assessment' if review else 'Run audit'),
+        *([('consultant-review','Consultant review')] if review else []),
+        ('open-the-reports','Customer reports' if review else 'Reports'),('licence-key-required','Licence')])
     test.assertEqual(re.findall(r'<h2 id="([^"]+)">',page),[target for target,_ in tabs[1:]])
     test.assertIn('class="kpi good" href="#open-the-reports"',page)
     test.assertEqual(page.count('aria-label="Review results and next steps"'),int(review))
@@ -67,40 +69,42 @@ def check_guide(test,path,review,included):
         test.assertEqual(text.count('Place the separately supplied'),int(not included))
         for name in ('OptimizationHeatmap_<timestamp>.html','LicenseAssessment_<timestamp>.xlsx','RemediationPlan_<timestamp>.html'):
             test.assertIn('M365_'+name,text)
-        for marker in (r'.\M365-LOA.exe -ConsultantReviewRoot "D:\Private reviews"',
-                       r'.\M365-LOA.exe --validate-review -ConsultantReviewFolder "D:\Private reviews\run-001"',
-                       r'.\M365-LOA.exe --apply-review -ConsultantReviewFolder "D:\Private reviews\run-001" -Destination "D:\Reviewed reports"',
-                       r'output\<timestamp>_<run-id>\deliverables',r'<Destination>\<version>\deliverables',
-                       'Never send the private folder','Review queue','ConsultantReview.xlsx'):
+        for marker in ('Start new assessment','Continue an existing review','Review queue',
+                       'ConsultantReview.xlsx','Never send the private folder'):
             test.assertEqual(text.count(marker),int(review),marker)
-    reports=page.split('<h2 id="open-the-reports"')[1].split('</section>')[0]
-    headings=['Review findings before sharing']
+        for command in ('--apply-review','--validate-review','-ConsultantReviewRoot'):
+            test.assertNotIn(command,text)
+    test.assertEqual(page.count('audit starts automatically'),int(not review))
     if review:
-        headings+=['Check the private workbook','Validate the answers','Apply once and share the new reports']
-    test.assertEqual(re.findall(r'<h3[^>]*>(.*?)</h3>',reports),headings)
-    test.assertEqual(reports.count('Only Apply generates updated reports.'),int(review))
-    test.assertLess(reports.index('M365_RemediationPlan'),reports.index('<h3'))
-    if review:
-        test.assertIn(r'&lt;Destination&gt;\&lt;version&gt;\deliverables',page)
-        sentence='Double-clicking leaves review off.'
-        test.assertEqual(page.count(sentence),1)
-        test.assertLess(page.index(sentence),page.index('-ConsultantReviewRoot'),'Review-off guidance must precede opt-in')
-        test.assertLess(page.index('-ConsultantReviewRoot'),page.index('<h2 id="open-the-reports"'))
+        test.assertLess(page.index('Start new assessment'),page.index('ConsultantReview.xlsx'))
+        test.assertLess(page.index('Save the workbook and close Excel.'),page.index('Continue an existing review'),
+                        'Close Excel before continuing')
+        test.assertLess(page.index('checks the answers automatically'),page.index('Generate updated reports'))
+        test.assertLess(page.index('Generate updated reports'),page.index('<h2 id="open-the-reports"'))
 
 class LicenceReleaseTests(unittest.TestCase):
-    def test_review_instruction_must_precede_opt_in_command(self):
+    def test_menu_guide(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path=guide_zip(Path(temp),True)
+            with zipfile.ZipFile(path) as archive:
+                page=archive.read('M365-LOA-Secure/INSTRUCTIONS.html').decode()
+            self.assertIn('href="#consultant-review"',page)
+            self.assertNotIn('audit starts automatically',page)
+            self.assertNotIn('Double-clicking leaves review off',page)
+
+    def test_close_workbook_instruction_precedes_continue(self):
         with tempfile.TemporaryDirectory() as temp:
             path=guide_zip(Path(temp),True)
             check_guide(self,path,True,False)
             with zipfile.ZipFile(path) as archive:
                 files={name:archive.read(name) for name in archive.namelist()}
             key='M365-LOA-Secure/INSTRUCTIONS.html'
-            sentence=b'Double-clicking leaves review off.'
+            sentence=b'Save the workbook and close Excel.'
             self.assertEqual(files[key].count(sentence),1)
             files[key]=files[key].replace(sentence,b'').replace(b'</body>',sentence+b'</body>')
             with zipfile.ZipFile(path,'w') as archive:
                 for name,data in files.items():archive.writestr(name,data)
-            with self.assertRaisesRegex(AssertionError,'Review-off guidance must precede opt-in'):
+            with self.assertRaisesRegex(AssertionError,'Close Excel before continuing'):
                 check_guide(self,path,True,False)
 
     def test_gate_precedes_runtime_and_fixture_bypass_is_build_only(self):
