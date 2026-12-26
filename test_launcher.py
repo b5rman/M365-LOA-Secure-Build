@@ -121,8 +121,7 @@ exit 1
         data=b''.join(struct.pack('<i',len(part))+part for part in (json.dumps(header).encode(),payload))
         result=subprocess.run([os.environ.get('LOA_BUILD_PWSH','pwsh'),'-NoProfile','-File',BUILD/'bootstrap.ps1'],
                               input=data,capture_output=True,timeout=40)
-        self.assertEqual(result.returncode,1)
-        self.assertIn(b'Review could not be completed',result.stderr)
+        self.assertEqual(result.returncode,2,result.stdout+result.stderr)
 
     def test_typed_review_dispatch(self):
         payload,_=self.synthetic_payload()

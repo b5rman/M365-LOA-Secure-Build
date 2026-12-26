@@ -45,6 +45,8 @@ if ((Select-HostPath) -ne (Join-Path $env:LOA_TEST_ROOT '7/pwsh.exe')) { throw '
             folder=root/('a'*32)
             folder.mkdir(parents=True)
             (folder/'ConsultantReview.xlsx').touch()
+            (root/('B'*32)).mkdir()
+            (root/('B'*32)/'ConsultantReview.xlsx').touch()
             (root/'unrelated').mkdir()
             (root/'unrelated/ConsultantReview.xlsx').touch()
             harness=r'''
@@ -61,13 +63,24 @@ $run=[Func[string[],int]]{
 function Test-Choice($lines,$validation,$expected,$code=0) {
     $calls.Clear()
     [Console]::SetIn([IO.StringReader]::new($lines))
-    $result=$method.Invoke($null,@($env:LOA_TEST_ROOT,$run))
+    $result=$method.Invoke($null,@([Func[string]]{return $env:LOA_TEST_ROOT},$run))
     if ($result -ne $code -or ($calls -join ';') -cne $expected) { throw "Unexpected menu result $result / $calls" }
 }
 $root=$env:LOA_TEST_ROOT
 $folder=Join-Path $root ('a'*32)
 $validate="--validate-review|-ConsultantReviewFolder|$folder"
 $apply="--apply-review|-ConsultantReviewFolder|$folder|-Destination|$root-reviewed-$('a'*32)"
+$scope=$type.GetMethod('DefaultReviewRoot',[Reflection.BindingFlags]'Static,NonPublic')
+$config=Join-Path $root 'connection.json'
+function Get-QueueRoot($tenant) {
+    @{TenantId=$tenant} | ConvertTo-Json | Set-Content -LiteralPath $config -Encoding utf8BOM
+    $scope.Invoke($null,@([string]$config))
+}
+$id=[guid]::NewGuid().ToString()
+$first=Get-QueueRoot $id
+if ($first -ne (Get-QueueRoot $id.ToUpperInvariant()) -or $first -eq (Get-QueueRoot ([guid]::NewGuid().ToString()))) {
+    throw 'Customer queues not separated'
+}
 Test-Choice 'q' 0 ''
 Test-Choice '' 0 ''
 Test-Choice "bad`n1" 0 "-ConsultantReviewRoot|$root"
@@ -79,6 +92,7 @@ Test-Choice "2`n1`ny" 1 $validate 1
 Test-Choice "2`n1`nn" 0 $validate
 Test-Choice "2`n1" 0 $validate
 Test-Choice "2`n1`nc`n0`nReason" 0 $validate 1
+Test-Choice "2`n1`nc`n2`n-invalid" 0 $validate 1
 Test-Choice "2`n1`nc`n2`nReason`nn" 0 $validate
 Test-Choice "2`n1`ny" 0 "$validate;$apply"
 Test-Choice "2`n1`nc`n2`nUpdated evidence`ny" 0 "$validate;$apply|-SupersedeRevision|2|-CorrectionReason|Updated evidence"

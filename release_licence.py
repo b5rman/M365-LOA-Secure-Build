@@ -38,7 +38,7 @@ def apply_licence_contract(tool,build,review_capability=None):
     guide=build/'COLLEAGUE-README.md'
     source=guide.read_text(encoding='utf-8-sig')
     if '## Licence key required' in source:raise ValueError('Duplicate licence section')
-    for section in ('run','reports','legacy','legacy-wait'):
+    for section in ('run','reports','published','legacy','legacy-wait'):
         start=f'<!-- review-{section} -->'
         end=f'<!-- end-review-{section} -->'
         if source.count(start)!=1 or source.count(end)!=1 or source.index(start)>source.index(end):

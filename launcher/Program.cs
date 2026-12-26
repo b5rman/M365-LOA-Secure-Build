@@ -81,19 +81,44 @@ internal static partial class Program
         return value;
     }
 
-    private static string DefaultReviewRoot()
+    private static string DefaultReviewRoot(string? config)
+    {
+        if (config == null || !File.Exists(config))
+            throw new IOException("Keep the original customer connection package beside the EXE to use the review menu.");
+        Guid? tenant = null;
+        using (var stream = File.OpenRead(config))
+        {
+            if (stream.Length > 1024 * 1024) throw new InvalidDataException("Unexpected connection file size.");
+            using var reader = new StreamReader(stream, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
+            using var document = JsonDocument.Parse(reader.ReadToEnd());
+            foreach (var field in document.RootElement.EnumerateObject())
+            {
+                if (!field.Name.Equals("TenantId", StringComparison.OrdinalIgnoreCase)) continue;
+                if (tenant != null || field.Value.ValueKind != JsonValueKind.String ||
+                    !field.Value.TryGetGuid(out Guid id) || id == Guid.Empty)
+                    throw new InvalidDataException("Check the tenant ID in the customer connection package.");
+                tenant = id;
+            }
+        }
+        if (tenant == null) throw new InvalidDataException("Missing tenant ID in the customer connection package.");
+        return ReviewStorage(tenant.Value);
+    }
+
+    private static string ReviewStorage(Guid tenant)
     {
         string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
         if (!Path.IsPathFullyQualified(local) || !Path.IsPathFullyQualified(AppContext.BaseDirectory))
             throw new IOException("Windows local storage is unavailable. Use a local Windows profile.");
-        // Scope the queue to this extracted customer folder. LOA enforces the
+        // Scope the queue to the tenant and extracted folder. LOA enforces the
         // fixed-drive, unsynced-path and private ACL checks when capturing a run.
         string install = Path.GetFullPath(AppContext.BaseDirectory).ToUpperInvariant();
-        string id = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(install)))[..16];
+        string id = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(install + "|" + tenant.ToString("N"))))[..16];
+        if (new DriveInfo(local).DriveType != DriveType.Fixed)
+            throw new IOException("Private reviews require a fixed local drive. Choose 4 to run without review.");
         return Path.Combine(local, "M365-LOA-Reviews-" + id);
     }
 
-    private static int ReviewMenu(string root, Func<string[], int> run)
+    private static int ReviewMenu(Func<string> getRoot, Func<string[], int> run)
     {
         Console.WriteLine("M365 License Optimization Assessment\n");
         Console.WriteLine("  1  Start new assessment (reports and private review workbook)");
@@ -106,10 +131,11 @@ internal static partial class Program
             switch (Prompt("Choose 1, 2, 3, 4 or Q: ")?.ToUpperInvariant())
             {
                 case "1":
+                    string root = getRoot();
                     Console.WriteLine("Private reviews for this package: " + root);
                     Console.WriteLine("Keep the private folder shown at completion. Share only the three customer reports.");
                     return run(["-ConsultantReviewRoot", root]);
-                case "2": return ContinueReview(root, run);
+                case "2": return ContinueReview(getRoot, run);
                 case "3": return run(["--check"]);
                 case "4": return run(["-OutputProfile", "Secure"]);
                 case null: case "Q": return 0;
@@ -117,15 +143,16 @@ internal static partial class Program
         }
     }
 
-    private static int ContinueReview(string root, Func<string[], int> run)
+    private static int ContinueReview(Func<string> getRoot, Func<string[], int> run)
     {
+        string root = getRoot();
         for (DirectoryInfo? dir = new(root); dir != null; dir = dir.Parent)
             if (dir.Exists && (dir.Attributes & FileAttributes.ReparsePoint) != 0)
                 throw new IOException("Linked review folders are unsupported.");
         var folders = new DirectoryInfo(root);
         var runs = folders.Exists ? folders.EnumerateDirectories()
             .Where(d => (d.Attributes & FileAttributes.ReparsePoint) == 0 &&
-                        Guid.TryParseExact(d.Name, "N", out _) &&
+                        d.Name.Length == 32 && d.Name.All(char.IsAsciiHexDigitLower) &&
                         File.Exists(Path.Combine(d.FullName, "ConsultantReview.xlsx")))
             .OrderByDescending(d => d.CreationTimeUtc).ToArray() : Array.Empty<DirectoryInfo>();
         if (runs.Length == 0)
@@ -163,9 +190,9 @@ internal static partial class Program
         {
             string? number = Prompt("Current revision shown above: ");
             string? reason = Prompt("Brief reason (no customer details): ");
-            if (!int.TryParse(number, out int revision) || revision < 1 || reason is not { Length: >= 3 and <= 500 })
+            if (!int.TryParse(number, out int revision) || revision < 1 || reason is not { Length: >= 3 and <= 500 } || reason.StartsWith('-'))
             {
-                Console.WriteLine("A positive revision and a reason of 3 to 500 characters are required.");
+                Console.WriteLine("Use a positive revision and a reason of 3 to 500 characters without a leading dash.");
                 return 1;
             }
             apply = [.. apply, "-SupersedeRevision", number, "-CorrectionReason", reason];
@@ -176,6 +203,7 @@ internal static partial class Program
             Console.WriteLine("Cancelled. No reports changed.");
             return 0;
         }
+        if (root != getRoot()) throw new IOException("Customer changed. Reopen the original package.");
         int status = run(apply);
         if (status != 0)
             Console.WriteLine("Check the result before sharing. For a previous confirmed answer use C. For an interrupted update contact internal support.");
@@ -191,10 +219,13 @@ internal static partial class Program
         {
             bool enabled = false;
             EnableReview(ref enabled);
-            if (enabled && args.Length == 0 && !Console.IsInputRedirected &&
-                !Console.IsOutputRedirected && !Console.IsErrorRedirected)
-                return ReviewMenu(DefaultReviewRoot(), Execute);
-            return Execute(args);
+            if (enabled && keepConsoleOpen)
+            {
+                string QueueRoot() => DefaultReviewRoot(SelectConnection(AppContext.BaseDirectory, Directory.GetCurrentDirectory()));
+                return ReviewMenu(QueueRoot, command => Execute(command,
+                    command[0] == "-ConsultantReviewRoot" ? command[1] : null));
+            }
+            return Execute(args, null);
         }
         catch (OperationCanceledException) { return 130; }
         catch (Exception ex)
@@ -216,7 +247,7 @@ internal static partial class Program
         }
     }
 
-    private static int Execute(string[] args)
+    private static int Execute(string[] args, string? expectedRoot)
     {
         string? runtime = null;
         string? runtimeParent = null;
@@ -233,7 +264,7 @@ internal static partial class Program
                 Console.WriteLine("Outputs: heatmap HTML, customer Excel and remediation HTML.");
                 if (reviewEnabled)
                 {
-                    Console.WriteLine("Open without arguments in an interactive console for the assessment and review menu.");
+                    Console.WriteLine("Double-click the EXE for the assessment and review menu.");
                     Console.WriteLine("Audit with private review: -ConsultantReviewRoot <path>");
                     Console.WriteLine("--validate-review -ConsultantReviewFolder <path>");
                     Console.WriteLine("--apply-review -ConsultantReviewFolder <path> -Destination <path> [-SupersedeRevision <int> -CorrectionReason <text>]");
@@ -275,6 +306,8 @@ internal static partial class Program
             CreatePrivateDirectory(runtime);
             ExtractArchive(archive, runtime);
             if (review == null) CopyExternalInputs(install, caller, runtime);
+            if (expectedRoot != null && expectedRoot != DefaultReviewRoot(Path.Combine(runtime, "LOA-Connection.json")))
+                throw new IOException("Customer changed. Reopen the original package.");
             CopyPricingInput(install, runtime);
 
             string entry = review != null ? "Review" : probe ? "tools/Invoke-AuditLogProbe.ps1" : "Invoke-M365LOA.ps1";
@@ -519,14 +552,19 @@ internal static partial class Program
         }
     }
 
-    private static void CopyExternalInputs(string install, string caller, string runtime)
+    private static string? SelectConnection(string install, string caller)
     {
         string[] configs = {
             Path.Combine(install, "LOA-Connection.json"), Path.Combine(caller, "LOA-Connection.json"),
             Path.Combine(install, "M365-LOA-Audit-Package", "LOA-Connection.json"),
             Path.Combine(caller, "M365-LOA-Audit-Package", "LOA-Connection.json")
         };
-        string? selected = configs.FirstOrDefault(File.Exists);
+        return configs.FirstOrDefault(File.Exists);
+    }
+
+    private static void CopyExternalInputs(string install, string caller, string runtime)
+    {
+        string? selected = SelectConnection(install, caller);
         if (selected != null) File.Copy(selected, Path.Combine(runtime, "LOA-Connection.json"));
         string? engagement = new[] { Path.Combine(install, "LOA-Engagement.json"), Path.Combine(caller, "LOA-Engagement.json") }.FirstOrDefault(File.Exists);
         if (engagement != null) File.Copy(engagement, Path.Combine(runtime, "LOA-Engagement.json"));

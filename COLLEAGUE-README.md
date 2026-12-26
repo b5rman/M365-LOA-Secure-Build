@@ -117,7 +117,7 @@ Double-click **`M365-LOA.exe`** in the extracted customer folder. Type **1** for
 - **No private review needed?** Choose **4** to run without a workbook.
 - **Already completed an assessment?** Choose **2** to continue. See [Consultant review](#consultant-review).
 
-Use the Windows account that imported the certificate. Keep one extracted folder per customer. Leave that folder in place so LOA can find your reviews again.
+Use the Windows account that imported the certificate. Keep one extracted folder per customer. Keep the folder and customer connection file in place so LOA can find your reviews again.
 <!-- end-review-run -->
 <!-- review-legacy -->
 Sign in to Windows as the account used for the certificate import. In **File Explorer**, open the customer's extracted LOA folder and **double-click `M365-LOA.exe`**.
@@ -131,7 +131,7 @@ The assessment covers **90 days**. Confirm that the connected tenant is the inte
 
 Leave the window open. During longer operations, the console shows progress every **3 minutes**. Audit-log collection waits up to **90 minutes** and finishes earlier when searches complete. A request already in progress can take longer. Check collection warnings and ask internal support for help if needed. Remove customer and account details from any log excerpt you share.
 
-When the assessment finishes, note the folders printed in the console before closing the window.
+When the assessment finishes, note the folders printed in the console before pressing **Enter** to close the window.
 
 <!-- review-legacy-wait -->
 ### Optional shorter audit-log wait
@@ -179,7 +179,12 @@ Never send the private folder, workbook, notes, receipts or working files. Keep 
 
 ## Open the reports
 
-**Share only the three files from one checked version.** If you generated updated reports, use the new folder printed after publication. Otherwise open the original folder shown after the assessment. You can find the originals beside the EXE under the following path.
+**Share only the three files from one checked version.**
+<!-- review-published -->
+If you generated updated reports, use the new folder printed after publication. Keep the originals.
+<!-- end-review-published -->
+
+The original reports are beside the EXE under the following path.
 
 ```text
 output/<timestamp>_<run-id>/deliverables/
@@ -193,6 +198,6 @@ Open these three files:
 
 ### Before sharing
 
-Check the customer, reporting period and collection warnings. Open all three reports together. Resolve discrepancies in savings or costs with the assessment owner. Editing the customer Excel file does not update the HTML reports. Keep the working folder and run log internal.
+Check the customer, reporting period and collection warnings. Open all three reports together. For findings marked **Review**, check the missing evidence with the service owner. Keep dated notes private and flag unanswered questions. Reconcile savings and costs with the assessment owner. Editing the customer Excel file does not update the HTML reports. Keep the working folder and run log internal.
 
 The existing `LICENSE` terms apply.
