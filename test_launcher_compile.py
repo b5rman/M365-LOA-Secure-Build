@@ -67,7 +67,8 @@ function Test-Choice($lines,$validation,$expected,$code=0) {
     if ($result -ne $code -or ($calls -join ';') -cne $expected) { throw "Unexpected menu result $result / $calls" }
 }
 $root=$env:LOA_TEST_ROOT
-$folder=Join-Path $root ('a'*32)
+# Directory enumeration expands the runner account's short TEMP aliases.
+$folder=[IO.DirectoryInfo]::new((Join-Path $root ('a'*32))).FullName
 $validate="--validate-review|-ConsultantReviewFolder|$folder"
 $apply="--apply-review|-ConsultantReviewFolder|$folder|-Destination|$root-reviewed-$('a'*32)"
 $scope=$type.GetMethod('DefaultReviewRoot',[Reflection.BindingFlags]'Static,NonPublic')
