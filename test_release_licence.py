@@ -45,6 +45,12 @@ def check_guide(test,path,review,included):
         page=archive.read('M365-LOA-Secure/INSTRUCTIONS.html').decode()
     test.assertEqual(readme.count('## Licence key required'),1)
     test.assertEqual(page.count('<h2 id="licence-key-required">Licence key required</h2>'),1)
+    subtitle=('Set up the customer, run the audit and optionally review answers before sharing the reports.'
+              if review else 'Set up the customer, run the audit and review the findings before sharing the reports.')
+    test.assertIn(f'<p class="subtitle">{subtitle}</p>',page)
+    label='Reports and optional review' if review else 'Customer reports'
+    test.assertIn(f'href="#open-the-reports"><span class="label">{label}</span>',page)
+    test.assertIn('internal support',page)
     tabs=re.findall(r'<a class="tab-btn[^"]*" href="#([^"]+)"[^>]*>([^<]+)</a>',page)
     test.assertEqual(tabs,[('overview','Overview'),('prerequisites','Prerequisites'),
         ('customer-app-registration','App registration'),('required-enable-power-bi-admin-api-access','Power BI access'),
@@ -67,13 +73,17 @@ def check_guide(test,path,review,included):
                        r'output\<timestamp>_<run-id>\deliverables',r'<Destination>\<version>\deliverables',
                        'Never send the private folder','Review queue','ConsultantReview.xlsx'):
             test.assertEqual(text.count(marker),int(review),marker)
+    reports=page.split('<h2 id="open-the-reports"')[1].split('</section>')[0]
+    headings=['Review findings before sharing']
+    if review:
+        headings+=['Check the private workbook','Validate the answers','Apply once and share the new reports']
+    test.assertEqual(re.findall(r'<h3[^>]*>(.*?)</h3>',reports),headings)
+    test.assertEqual(reports.count('Only Apply generates updated reports.'),int(review))
+    test.assertLess(reports.index('M365_RemediationPlan'),reports.index('<h3'))
     if review:
         test.assertIn(r'&lt;Destination&gt;\&lt;version&gt;\deliverables',page)
         test.assertLess(page.index('double-click'),page.index('-ConsultantReviewRoot'))
         test.assertLess(page.index('-ConsultantReviewRoot'),page.index('<h2 id="open-the-reports"'))
-        reports=page.split('<h2 id="open-the-reports"')[1].split('</section>')[0]
-        test.assertLess(reports.index('M365_RemediationPlan'),reports.index('<h3'))
-        test.assertEqual(reports.count('<h3'),3)
 
 class LicenceReleaseTests(unittest.TestCase):
     def test_gate_precedes_runtime_and_fixture_bypass_is_build_only(self):

@@ -79,8 +79,8 @@ def render():
     logo = re.search(r'<img\s+src="(data:image/[^"]+)"\s+alt="EASI"', heatmap).group(1)
     values = {
         'SUMMARY': ('Set up the customer, run the audit and optionally review answers before sharing the reports.'
-                    if review else 'Set up the customer, run the audit and open the final reports.'),
-        'REPORT_LABEL': 'Reports and optional review' if review else 'Final deliverables',
+                    if review else 'Set up the customer, run the audit and review the findings before sharing the reports.'),
+        'REPORT_LABEL': 'Reports and optional review' if review else 'Customer reports',
         'TITLE': html.escape(title),
         'THEME_TOKENS': dark + '\n' + light,
         'FONTS': (ROOT / 'instructions-fonts.css').read_text(encoding='utf-8'),

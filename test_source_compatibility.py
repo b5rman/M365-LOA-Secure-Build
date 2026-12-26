@@ -128,6 +128,58 @@ class ContractTests(unittest.TestCase):
         self.assertIn("-RequiredVersion '5.7.1'",(output/'prerequisites.ps1').read_text())
         self.assertNotIn('.github/workflows',str(command))
 
+    def test_source_worker_decodes_node_utf8_and_preserves_failure(self):
+        import release_support as support
+        output=self.root/'test run'
+        output.mkdir()
+        (self.root/'tools/Invoke-LoaSuite.ps1').write_text("""
+param($Shards,$PesterVersion,$PinnedModule,$OutputDirectory,$WorkerPath)
+if (!$WorkerPath) { throw 'Worker not configured' }
+[Console]::OutputEncoding=[Text.Encoding]::GetEncoding(850)
+& $WorkerPath -JobPath $OutputDirectory
+exit $LASTEXITCODE
+""",encoding='utf-8')
+        (self.root/'tools/LoaSuite.Worker.ps1').write_text("""
+param($JobPath)
+$value = & node -e 'console.log(String.fromCodePoint(8364,8230))'
+if ($value -cne '€…') { throw 'Broken Node output' }
+[IO.File]::WriteAllText($JobPath, $value)
+exit 19
+""",encoding='utf-8')
+        result_path=output/'job output'
+        command=support.source_suite_command(self.root,result_path,output/'build')
+        run=subprocess.run(command['suite'],cwd=self.root,capture_output=True,timeout=30)
+        self.assertEqual(run.returncode,19,run.stderr)
+        self.assertEqual(result_path.read_text(encoding='utf-8'),'€…')
+
+    def test_shared_scenario_fixtures_stay_in_reference_tests(self):
+        import shutil, sys
+        from release_support import replace
+        tool=Path(__file__).parent
+        build=self.root/'build'
+        (build/'runtime-source/tools').mkdir(parents=True)
+        (build/'source-runtime-contract.json').write_text('{"memoryTestFiles":[]}')
+        (build/'runtime_export.py').write_text('def export_runtime(*args): pass')
+        shutil.copyfile(tool/'source_compatibility.py',build/'source_compatibility.py')
+        shutil.copyfile(tool/'verify-reports.ps1',build/'verify-reports.ps1')
+        script=build/'prepare-verification.py'
+        shutil.copyfile(tool/script.name,script)
+        replace(script,r"Path(r'D:\M365-LOA-v2\tests')","(ROOT.parent/'tests')",2)
+        replace(script,r"Path(r'D:\M365-LOA-v2\tools\Measure-AssessmentText.ps1')","(ROOT.parent/'tools/Measure-AssessmentText.ps1')")
+        (self.root/'tools/Measure-AssessmentText.ps1').touch()
+        for name in ('OverlapRemovalFixtures.ps1','Helpers.psm1','Other.Tests.ps1','private.key'):
+            (self.root/'tests'/name).write_text('fixture')
+        subprocess.run([sys.executable,str(script)],check=True,capture_output=True,timeout=30)
+        self.assertEqual({p.name for p in (build/'test-reference/tests').iterdir()},
+                         {'OverlapRemovalFixtures.ps1','Helpers.psm1'})
+        for name in ('verify-reports.ps1','verify-memory-reports.ps1','report-fixture-entry.ps1'):
+            verifier=(build/name).read_text(encoding='utf-8-sig')
+            self.assertEqual(verifier.count("$AssessmentTextMode = "),1,name)
+            self.assertIn("$AssessmentTextMode = 'Reviewed'",verifier,name)
+            self.assertIn("Import-LoaMemoryModule 'modules/AssessmentText.psm1'",verifier,name)
+        self.assertFalse(any((build/'scenario-tests').iterdir()))
+        self.assertFalse((build/'runtime-source/tests').exists())
+
     def test_node_dependencies_are_installed_in_the_isolated_checkout_without_scripts(self):
         import release_support as support
         output=self.root/'node-run';output.mkdir()
