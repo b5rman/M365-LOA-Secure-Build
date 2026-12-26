@@ -73,7 +73,7 @@ Copy buttons copy commands only; run them yourself in **PowerShell 7**. No comma
     document=(ROOT/'instructions-template.html').read_text(encoding='utf-8-sig')
     document=document.replace('Generated from COLLEAGUE-README.md','Private maintainer guide; generated from maintained local sources')
     document=document.replace('M365 LOA — Operating instructions','M365 LOA — Maintainer manual').replace('Operating instructions','Private maintainer manual')
-    document=document.replace('Set up the customer, run the audit and open the final reports.','Build releases, deliver company ZIPs and manage licence access.')
+    document=document.replace('{{SUMMARY}}','Build releases, deliver company ZIPs and manage licence access.')
     document=document.replace('loa-instructions-theme','loa-maintainer-guide-theme')
     cards=[('build','Build','Tested commit','One verified release command'),('company','Deliver','Company ZIP','EXE and company key together'),('licences','Control','Licence keys','Issue, renew and manage access'),('test','Verify','Licence check','No tenant audit required')]
     kpis='<div class="kpis" aria-label="Maintenance at a glance">'+''.join(f'<a class="kpi good" href="#{target}"><span class="label">{label}</span><span class="value">{value}</span><span class="sub">{sub}</span></a>' for target,label,value,sub in cards)+'</div>'

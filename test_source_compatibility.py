@@ -32,6 +32,12 @@ class ContractTests(unittest.TestCase):
         self.git('add','.');self.git('commit','-qm','fixture')
         return self.git('rev-parse','HEAD')
 
+    def test_v1_cannot_claim_review_support(self):
+        self.doc['capabilities'] = {'consultantReview': {'version': 1, 'privateSchema': 1,
+                                                        'module': 'modules/ConsultantReview.psm1'}}
+        with self.assertRaisesRegex(ValueError, 'capabilit'):
+            contract.validate_manifest(self.doc, self.names)
+
     def test_unrelated_files_do_not_change_payload(self):
         first=contract.snapshot_contract(self.root)
         (self.root/'tools/New-DeveloperTool.ps1').write_text('throw "not shipped"',encoding='utf-8')
@@ -162,8 +168,215 @@ class ContractTests(unittest.TestCase):
         with patch.object(runtime_export.subprocess,'run',side_effect=run),self.assertRaisesRegex(ValueError,'hash'):
             runtime_export.export_runtime(source,dest,self.root/contract.EXPORTER,self.root/contract.MANIFEST,'Memory',expected)
 
+    def test_receipt_stays_v1_and_checks_membership_and_count_independently(self):
+        import hashlib, runtime_export
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        source = self.root/'source'
+        source.mkdir()
+        dest = self.root/'verified'
+        dest.mkdir()
+        name = 'modules/Classes.psm1'
+        files = {name: hashlib.sha256(b'export').hexdigest()}
+
+        def produce(*args, **kwargs):
+            (dest/'modules').mkdir()
+            (dest/name).write_bytes(b'export')
+            return SimpleNamespace(returncode=0, stdout=json.dumps(receipt))
+
+        valid = dict(schemaVersion=1, mode='Memory', files=files, scenarioCount=0)
+        for override, reason in [({'schemaVersion': 2}, 'receipt'), ({'schemaVersion': True}, 'receipt'),
+                                 ({'files': {}}, 'membership'), ({'scenarioCount': 1}, 'count')]:
+            receipt = dict(valid, **override)
+            with self.subTest(override=override), patch.object(runtime_export.subprocess, 'run', side_effect=produce):
+                with self.assertRaisesRegex(ValueError, reason):
+                    runtime_export.export_runtime(source, dest, self.root/contract.EXPORTER,
+                                                  self.root/contract.MANIFEST, 'Memory', {name})
+                (dest/name).unlink()
+                (dest/'modules').rmdir()
+
     def test_symlink_git_mode_is_not_a_runtime_file(self):
         modes={n:'100644' for n in self.names};modes['modules/Helpers.psm1']='120000'
         with self.assertRaisesRegex(ValueError,'regular'):contract.validate_manifest(self.doc,self.names,modes)
+
+
+class ConsultantReviewContractTests(unittest.TestCase):
+    def test_coordinated_review_contract(self):
+        import hashlib
+        text = '''{
+  "schemaVersion": 2,
+  "memorySourceVersion": 1,
+  "receipt": 1,
+  "capabilities": {
+    "consultantReview": {
+      "version": 1,
+      "privateSchema": 1,
+      "module": "modules/ConsultantReview.psm1"
+    }
+  },
+  "entryPoints": {
+    "audit": "Invoke-M365LOA.ps1",
+    "auditLogProbe": "tools/Invoke-AuditLogProbe.ps1"
+  },
+  "exports": {
+    "modules/ConsultantReview.psm1": {
+      "Invoke-LoaConsultantReview": [
+        "Operation",
+        "ConsultantReviewFolder",
+        "Destination"
+      ]
+    },
+    "modules/ReportReproduce.psm1": {
+      "Read-LoaReproduceArchive": [
+        "SourceFolder",
+        "RunStamp"
+      ],
+      "New-LoaReproduceStage": [
+        "Archive",
+        "Projection",
+        "Stage"
+      ]
+    },
+    "modules/SecureReports.psm1": {
+      "Invoke-LoaSecureReviewRender": [
+        "Stage",
+        "Snapshot",
+        "RunStamp"
+      ]
+    }
+  },
+  "operations": [
+    "Validate",
+    "Apply"
+  ],
+  "working": [
+    "LicenseOptimization.csv",
+    "SkuInventory.csv",
+    "ExecutiveSummary.csv",
+    "OptimizationSummary.txt"
+  ],
+  "optional": [
+    "LicenseGroups.csv",
+    "ServicePlanDetail.csv",
+    "CopilotTrend.csv"
+  ],
+  "deliverables": [
+    "OptimizationHeatmap.html",
+    "RemediationPlan.html",
+    "LicenseAssessment.xlsx"
+  ],
+  "matrix": {
+    "legacyV1": "AuditProbe",
+    "legacyV2": "Upgrade",
+    "capableV1": "AuditProbe",
+    "capableV2": "Review",
+    "invalid": "Reject"
+  },
+  "moduleFiles": [
+    "modules/AssessmentText.psm1",
+    "modules/AuditLogCollection.psm1",
+    "modules/CaConsultantDiagnostics.psm1",
+    "modules/Classes.psm1",
+    "modules/ComplianceCollection.psm1",
+    "modules/Connection.psm1",
+    "modules/ConsultantReview.psm1",
+    "modules/ConsultantReviewWorkbook.psm1",
+    "modules/DocxFinalize.psm1",
+    "modules/EntraCollection.psm1",
+    "modules/ExcelWriter.psm1",
+    "modules/ExoCollection.psm1",
+    "modules/GraphCollection.psm1",
+    "modules/Helpers.psm1",
+    "modules/OutputWriter.psm1",
+    "modules/PbiActivityCollection.psm1",
+    "modules/PstnCollection.psm1",
+    "modules/RemediationEngine.psm1",
+    "modules/RemediationText.psm1",
+    "modules/ReportReproduce.psm1",
+    "modules/ReportSnapshot.psm1",
+    "modules/ScenarioEngine.psm1",
+    "modules/SecureReports.psm1",
+    "modules/SignInLogCollection.psm1",
+    "modules/SkuInventory.psm1",
+    "modules/SummaryEngine.psm1",
+    "modules/TagDisplay.psm1",
+    "modules/TargetLicense.psm1",
+    "modules/UserContext.psm1"
+  ]
+}
+'''
+        self.assertEqual(hashlib.sha256(text.encode()).hexdigest(),
+                         '9cbd97862da40f413cc7aa3a23a6e31d4bc3ae33c3219917a7e8de4ca67f5564')
+        future = contract.parse_json(text)
+        self.assertEqual(future['entryPoints'], contract.ENTRIES)
+        self.assertEqual(future['matrix']['legacyV2'], 'Upgrade')
+        self.assertEqual(set(future['working'] + future['optional'] + future['deliverables']),
+                         {'LicenseOptimization.csv', 'SkuInventory.csv', 'ExecutiveSummary.csv',
+                          'OptimizationSummary.txt', 'LicenseGroups.csv', 'ServicePlanDetail.csv',
+                          'CopilotTrend.csv', 'OptimizationHeatmap.html', 'RemediationPlan.html',
+                          'LicenseAssessment.xlsx'})
+        self.assertTrue(set(future['exports']).issubset(future['moduleFiles']))
+        fixture = ContractTests()
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        legacy = contract.validate_manifest(fixture.doc, fixture.names)
+        self.assertEqual(legacy['contract'], 'loa-runtime-v1')
+        self.assertIsNone(legacy['review_capability'])
+        candidate = copy.deepcopy(fixture.doc)
+        for key in ('schemaVersion', 'memorySourceVersion', 'entryPoints', 'moduleFiles', 'capabilities'):
+            candidate[key] = future[key]
+        paths = fixture.names.union(candidate['moduleFiles'])
+        checked = contract.validate_manifest(candidate, paths)
+        self.assertEqual(checked['contract'], 'loa-runtime-v2')
+        self.assertEqual(checked['review_capability'], future['capabilities']['consultantReview'])
+        for field in ('version', 'privateSchema', 'module'):
+            for bad in (True, 1.0, '1', 2, None):
+                invalid = copy.deepcopy(candidate)
+                review = invalid['capabilities']['consultantReview']
+                if bad is None:
+                    del review[field]
+                else:
+                    review[field] = bad
+                with self.subTest(field=field, bad=bad), self.assertRaisesRegex(ValueError, 'capability'):
+                    contract.validate_manifest(invalid, paths)
+        for missing in future['moduleFiles']:
+            invalid = copy.deepcopy(candidate)
+            invalid['moduleFiles'].remove(missing)
+            with self.subTest(missing=missing), self.assertRaises(ValueError):
+                contract.validate_manifest(invalid, paths - {missing})
+        invalid = dict(candidate)
+        del invalid['capabilities']
+        for row in (invalid, dict(candidate, capabilities={}),
+                    dict(candidate, schemaVersion=1), dict(candidate, schemaVersion=3),
+                    dict(candidate, memorySourceVersion=2),
+                    dict(candidate, entryPoints=dict(contract.ENTRIES, apply='Apply.ps1')),
+                    dict(candidate, capabilities=dict(candidate['capabilities'], extra={})),
+                    dict(candidate, moduleFiles=candidate['moduleFiles'] + ['modules/Unexpected.psm1'])):
+            with self.subTest(keys=row.keys()), self.assertRaises(ValueError):
+                contract.validate_manifest(row, paths | set(row['moduleFiles']))
+
+        fixture.doc, fixture.names = candidate, paths
+        fixture.write_tree()
+        commit = fixture.commit()
+        self.assertEqual(contract.check_revision(fixture.root, commit, Path(__file__).parent)['contract'],
+                         'loa-runtime-v2')
+        import shutil
+        snapshot = fixture.root/'build/runtime-source'
+        shutil.copytree(fixture.root, snapshot, ignore=shutil.ignore_patterns('.git', 'build'))
+        for source, target in [(contract.MANIFEST, 'source-runtime-contract.json'),
+                               (contract.EXPORTER, 'export-runtime.ps1')]:
+            shutil.copyfile(fixture.root/source, snapshot.parent/target)
+        contract.verify_revision_export(fixture.root, commit, snapshot, checked)
+        name = checked['review_capability']['module']
+        (snapshot/name).write_bytes(b'changed')
+        with self.assertRaises(ValueError):
+            contract.verify_revision_export(fixture.root, commit, snapshot, checked)
+        original = (fixture.root/name).read_bytes()
+        (fixture.root/name).write_bytes(b'changed')
+        with self.assertRaisesRegex(ValueError, 'checkout differs'):
+            contract.verify_revision_export(fixture.root, commit, snapshot, checked)
+        (fixture.root/name).write_bytes(original)
+        (snapshot/name).write_bytes(original)
+        contract.verify_revision_export(fixture.root, commit, snapshot, checked)
 
 if __name__=='__main__':unittest.main()

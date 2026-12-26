@@ -1,6 +1,6 @@
 # Developed entirely by Bruno Vijverman.
 # This loader avoids extracting proprietary scripts; it does not disable PowerShell logging.
-param([Parameter(Mandatory)][hashtable]$Files,[Parameter(Mandatory)][string]$RuntimeRoot)
+param([Parameter(Mandatory)][hashtable]$Files,[Parameter(Mandatory)][string]$RuntimeRoot,[ValidateSet(0,1)][int]$ReviewVersion=0)
 $env:LOA_RUNTIME_HOST='MemoryV1'
 $global:LoaMemoryFiles=$Files
 $global:LoaMemoryScripts=@{}
@@ -11,6 +11,56 @@ $global:LoaMemoryPostprocessRoot=Join-Path $RuntimeRoot 'postprocess'
 $global:LoaMemoryToolsRoot=Join-Path $RuntimeRoot 'tools'
 $global:LoaMemoryScenarioRoot=Join-Path $RuntimeRoot 'scenarios'
 
+$global:LoaMemoryReviewVersion=$ReviewVersion
+# The launcher installs the optional price override before starting PowerShell.
+$global:LoaMemoryPricingHash=$null
+if($ReviewVersion -eq 1 -and $Files.ContainsKey('data/M365SkuPricing.csv')){
+    $global:LoaMemoryPricingHash=(Get-FileHash -LiteralPath (Join-Path $RuntimeRoot 'data/M365SkuPricing.csv') -Algorithm SHA256 -ErrorAction Stop).Hash
+}
+function global:Get-LoaMemoryReviewCapability { $global:LoaMemoryReviewVersion }
+function global:Get-LoaMemoryInventory {
+    $inventory=@{}
+    foreach($name in $global:LoaMemoryFiles.Keys) {
+        if($name -eq 'memory-loader.ps1' -or $name -like 'verification/*'){continue}
+        $content=$global:LoaMemoryFiles[$name]
+        if($name -eq 'Invoke-M365LOA.ps1' -and $global:LoaMemoryFiles.ContainsKey('verification/original-entry.ps1')){
+            $content=$global:LoaMemoryFiles['verification/original-entry.ps1']
+        }
+        $inventory[$name]=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([byte[]]$content))
+        if($name -like 'data/*' -or $name -like 'remediation/*'){
+            if($name -eq 'data/M365SkuPricing.csv' -and $global:LoaMemoryPricingHash){$inventory[$name]=$global:LoaMemoryPricingHash}
+            $path=Join-Path $global:LoaMemoryRoot $name
+            if((Get-FileHash -LiteralPath $path -Algorithm SHA256 -ErrorAction Stop).Hash -cne $inventory[$name]){
+                throw 'Review reference data changed.'
+            }
+        }
+    }
+    return $inventory
+}
+function global:Import-LoaMemoryReview {
+    if((Get-LoaMemoryReviewCapability) -ne 1){throw 'Review is unavailable in this package.'}
+    Import-Module ImportExcel -ErrorAction Stop
+    foreach($name in 'Helpers','TagDisplay','AssessmentText','RemediationText','RemediationEngine','ExcelWriter',
+                      'ReportSnapshot','SecureReports','ReportReproduce','ConsultantReviewWorkbook','ConsultantReview'){
+        Import-LoaMemoryModule "modules/$name.psm1"
+    }
+    if(!$global:LoaMemoryModules['modules/ConsultantReview.psm1'].ExportedFunctions.ContainsKey('Invoke-LoaConsultantReview')){
+        throw 'Missing packaged review command.'
+    }
+}
+function global:Invoke-LoaMemoryReview {
+    param([Parameter(Mandatory)][ValidateSet('Validate','Apply')][string]$Operation,
+          [Parameter(Mandatory)][ValidateNotNullOrEmpty()][string]$ConsultantReviewFolder,
+          [string]$Destination,[int]$SupersedeRevision,[string]$CorrectionReason)
+    if(($Operation -eq 'Apply') -ne $PSBoundParameters.ContainsKey('Destination') -or
+       $PSBoundParameters.ContainsKey('SupersedeRevision') -ne $PSBoundParameters.ContainsKey('CorrectionReason') -or
+       ($Operation -eq 'Validate' -and $PSBoundParameters.ContainsKey('CorrectionReason'))){
+        throw 'Invalid review operation.'
+    }
+    Import-LoaMemoryReview
+    $command=$global:LoaMemoryModules['modules/ConsultantReview.psm1'].ExportedFunctions['Invoke-LoaConsultantReview']
+    & $command @PSBoundParameters
+}
 function global:Test-LoaMemoryFile([string]$Name) {
     $global:LoaMemoryFiles.ContainsKey($Name.Replace('\','/'))
 }

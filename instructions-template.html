@@ -84,7 +84,7 @@ try { if (localStorage.getItem('loa-instructions-theme') === 'light') document.d
 <header><div class="header-inner">
   <div class="brand-row"><p class="eyebrow">Operating instructions</p><img class="brand-logo" src="{{LOGO}}" alt="EASI"></div>
   <h1>{{TITLE}}</h1>
-  <p class="subtitle">Set up the customer, run the audit and open the final reports.</p>
+  <p class="subtitle">{{SUMMARY}}</p>
   <div class="actions">
     <button class="info-btn" id="theme-toggle" type="button">Theme</button>
     <button class="info-btn" id="print-guide" type="button">Print / save PDF</button>
@@ -93,7 +93,7 @@ try { if (localStorage.getItem('loa-instructions-theme') === 'light') document.d
     <a class="kpi" href="#prerequisites"><span class="label">Runs on</span><span class="value">Windows x64</span><span class="sub">Stable PowerShell 7.7 or later</span></a>
     <a class="kpi good" href="#required-enable-power-bi-admin-api-access"><span class="label">Power BI setup</span><span class="value">Once / tenant</span><span class="sub">Choose either admin portal</span></a>
     <a class="kpi alert" href="#required-import-the-customer-certificate-before-running-an-audit"><span class="label">Before the audit</span><span class="value">Import PFX</span><span class="sub">Current User &gt; Personal</span></a>
-    <a class="kpi good" href="#open-the-reports"><span class="label">Final deliverables</span><span class="value">3 reports</span><span class="sub">Heatmap · Excel · Remediation</span></a>
+    <a class="kpi good" href="#open-the-reports"><span class="label">{{REPORT_LABEL}}</span><span class="value">3 reports</span><span class="sub">Heatmap · Excel · Remediation</span></a>
   </div>
 </div></header>
 <nav class="tabs" aria-label="Instruction sections">{{NAVIGATION}}</nav>

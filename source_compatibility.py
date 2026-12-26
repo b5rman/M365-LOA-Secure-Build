@@ -28,8 +28,32 @@ def safe_path(value):
     return value
 
 
+REVIEW_MODULES = {f'modules/{name}.psm1' for name in (
+    'AssessmentText', 'AuditLogCollection', 'CaConsultantDiagnostics', 'Classes',
+    'ComplianceCollection', 'Connection', 'ConsultantReview', 'ConsultantReviewWorkbook',
+    'DocxFinalize', 'EntraCollection', 'ExcelWriter', 'ExoCollection',
+    'GraphCollection', 'Helpers', 'OutputWriter', 'PbiActivityCollection',
+    'PstnCollection', 'RemediationEngine', 'RemediationText', 'ReportReproduce',
+    'ReportSnapshot', 'ScenarioEngine', 'SecureReports', 'SignInLogCollection',
+    'SkuInventory', 'SummaryEngine', 'TagDisplay', 'TargetLicense',
+    'UserContext',
+)}
+REVIEW_CAPABILITY = {'version': 1, 'privateSchema': 1, 'module': 'modules/ConsultantReview.psm1'}
+
+
 def validate_manifest(doc,available,modes=None):
-    if not isinstance(doc,dict) or type(doc.get('schemaVersion')) is not int or doc['schemaVersion']!=1:raise ValueError('Unsupported LOA runtime schemaVersion; update Secure tooling')
+    if not isinstance(doc,dict) or type(doc.get('schemaVersion')) is not int or doc['schemaVersion'] not in (1, 2):
+        raise ValueError('Unsupported LOA runtime schemaVersion; update Secure tooling')
+    version = doc['schemaVersion']
+    review = None
+    if version == 1 and any(key.casefold() == 'capabilities' for key in doc):
+        raise ValueError('Runtime v1 cannot advertise review capabilities')
+    if version == 2:
+        caps = doc.get('capabilities')
+        if caps != {'consultantReview': REVIEW_CAPABILITY} or any(
+                type(caps['consultantReview'][key]) is not int for key in ('version', 'privateSchema')):
+            raise ValueError('Unsupported review capability')
+        review = caps['consultantReview'].copy()
     if type(doc.get('memorySourceVersion')) is not int or doc['memorySourceVersion']!=1:raise ValueError('Unsupported LOA memorySourceVersion; update Secure tooling')
     if doc.get('entryPoints')!=ENTRIES or doc.get('classSource')!='modules/Classes.psm1' or doc.get('moduleDirectory')!='modules' or doc.get('scenarioDirectory')!='scenarios':raise ValueError('Unsupported runtime entry/module contract')
     for field,expected in [('profiles',{'Standard','Secure'}),('reportScripts',REPORTS),('dataFiles',DATA),('memoryTestFiles',MEMORY_TESTS)]:
@@ -49,6 +73,8 @@ def validate_manifest(doc,available,modes=None):
             if len(p.parts)!=2 or p.parts[0]!=directory or p.suffix!=extension:raise ValueError('Invalid runtime inventory path: '+name)
         names.update(values)
     if 'modules/Classes.psm1' not in names:raise ValueError('Missing declared runtime class source')
+    if version == 2 and set(doc['moduleFiles']) != REVIEW_MODULES:
+        raise ValueError('Unsupported review module inventory')
     required=names|MEMORY_TESTS|{MANIFEST,EXPORTER,'tools/Invoke-LoaSuite.ps1'}
     # Inspect case aliases BEFORE selecting exact-case logical paths. A Windows
     # checkout cannot represent two Git entries that differ only by directory case.
@@ -74,7 +100,7 @@ def validate_manifest(doc,available,modes=None):
         if modes is not None and modes.get(name) not in ('100644','100755'):raise ValueError('Runtime input is not a regular Git file: '+name)
     count=sum(n.startswith('scenarios/') for n in names)
     if count<1:raise ValueError('Runtime contract contains no scenarios')
-    return {'contract':'loa-runtime-v1','manifest':doc,'files':sorted(names),'scenario_count':count}
+    return {'contract':f'loa-runtime-v{version}','review_capability':review,'manifest':doc,'files':sorted(names),'scenario_count':count}
 
 
 def no_links(path):
@@ -143,3 +169,24 @@ def check_revision(source,commit,tool):
     except (ValueError,OSError,subprocess.SubprocessError) as error:
         result['reason']=str(error)
     return result
+
+
+def verify_revision_export(source, commit, snapshot, contract):
+    """Bind the byte-for-byte Disk export to the selected Git checkout before packaging."""
+    source, snapshot = Path(source), Path(snapshot)
+    selected = check_revision(source, commit, Path(__file__).parent)
+    if not selected['compatible'] or selected['contract'] != 'loa-runtime-v2':
+        raise ValueError('Selected revision lacks a supported review contract')
+    manifest = parse_json(git_bytes(source, 'show', commit + ':' + MANIFEST).decode('utf-8-sig'))
+    if manifest != contract['manifest'] or contract != snapshot_contract(source):
+        raise ValueError('Selected review contract changed')
+    copies = {name: snapshot/name for name in contract['files']}
+    copies[MANIFEST] = snapshot.parent/'source-runtime-contract.json'
+    copies[EXPORTER] = snapshot.parent/'export-runtime.ps1'
+    # Git applies the clone's CRLF policy. The copied bytes must still match exactly.
+    if git_bytes(source, 'diff', '--no-ext-diff', '--name-only', commit, '--', *copies):
+        raise ValueError('Runtime checkout differs from selected revision')
+    for name, target in copies.items():
+        no_links(target)
+        if target.read_bytes() != (source/name).read_bytes():
+            raise ValueError('Runtime copy differs from selected revision: ' + name)

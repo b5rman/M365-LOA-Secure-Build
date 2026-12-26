@@ -119,6 +119,18 @@ A console window opens and the normal **90-day audit starts automatically**. You
 
 The console window **stays open after the audit finishes or reports an error**, so you can read the messages and report location. When you are done, close it with the **X**, or press **Enter** at **“Press Enter to close this window.”**
 
+<!-- review-run -->
+### Optional private review
+
+To collect questions, start a new audit from PowerShell 7 in the extracted folder. Choose a restricted folder on a fixed local drive, outside synced folders and report directories. Double-clicking leaves review off.
+
+~~~powershell
+.\M365-LOA.exe -ConsultantReviewRoot "D:\Private reviews"
+~~~
+
+Keep the exact private run folder printed by this audit. See [Open the reports](#open-the-reports) for the next steps.
+<!-- end-review-run -->
+
 ### Optional: change the audit-log wait limit
 
 The default is **90 minutes**. To use a shorter wait, for example **30 minutes**, start a new audit with an explicit limit. Open **PowerShell 7**, change to the customer's folder containing `M365-LOA.exe`, and run:
@@ -148,5 +160,42 @@ Open these three files:
 Use the reports from the latest completed run. Check that all three files were created and review any warnings before sharing them. If collection or report generation failed, resolve the reported issue and rerun the audit.
 
 The adjacent `working` folder contains the run log for troubleshooting. Your customer reports are in `deliverables`.
+
+<!-- review-reports -->
+### Check the private workbook
+
+Keep the original reports in `output\<timestamp>_<run-id>\deliverables`. Use the private run folder printed by the audit in place of `D:\Private reviews\run-001` below. This is an example. Never derive the folder from the audit timestamp.
+
+Open the private review workbook `ConsultantReview.xlsx` in Excel. The customer LicenseAssessment workbook is for delivery only. In **Review queue**, read the known facts and affected findings. Enter the **Answer**, **Verified date**, **Source category** and **Source reference**, or leave the question open. If the evidence conflicts with the assessment, select the dispute option under **Disposition**. Save and close Excel. Saving alone changes no reports.
+
+### Validate the answers
+
+From the same extracted folder, optionally check the answers before publishing. Validation writes no reports. Both review commands use the original local evidence without connecting to Microsoft 365.
+
+~~~powershell
+.\M365-LOA.exe --validate-review -ConsultantReviewFolder "D:\Private reviews\run-001"
+~~~
+
+| Result | Next step |
+| --- | --- |
+| No questions | Keep the originals. Check collection warnings even when there are no eligible questions. |
+| Incomplete evidence | Leave unsupported answers open. Outstanding caveats remain in the reports. |
+| Locked workbook | Close Excel and retry validation. |
+| Incompatible run | Check the exact private folder and use the matching release. Keep the original archive intact. |
+| Licence unavailable | Check the key and internet access, then retry. |
+| Reconciliation blocked | Check conflicting evidence and totals with the audit owner. Correct the answers and validate again. A blocked run publishes nothing. |
+
+### Apply once and share the new reports
+
+When ready, explicitly run Apply once. Choose a separate, unsynced destination on the same drive as the private run. Keep using that destination for revisions.
+
+~~~powershell
+.\M365-LOA.exe --apply-review -ConsultantReviewFolder "D:\Private reviews\run-001" -Destination "D:\Reviewed reports"
+~~~
+
+For a correction after publication, update the private workbook, save and close it, then validate again. Append `-SupersedeRevision 1 -CorrectionReason "Updated evidence"` to Apply, replacing 1 with the current revision. Use a short non-sensitive reason because commands can remain in shell history.
+
+After successful Apply, share only the three files named above from the printed new folder `<Destination>\<version>\deliverables`. Check the heatmap, customer assessment and remediation plan together. Keep the originals. Never send the private folder, workbook, notes, receipts, working files or an entire run directory. Restrict access to the private records and delete them when the agreed retention period ends.
+<!-- end-review-reports -->
 
 The existing `LICENSE` terms apply.

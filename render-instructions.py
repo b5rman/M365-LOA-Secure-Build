@@ -5,6 +5,7 @@ Developed entirely by Bruno Vijverman.
 from pathlib import Path
 import hashlib
 import html
+import json
 import re
 from markdown_it import MarkdownIt
 
@@ -13,6 +14,13 @@ ROOT = Path(__file__).resolve().parent
 
 def render():
     source = (ROOT / 'COLLEAGUE-README.md').read_text(encoding='utf-8-sig')
+    if '<!-- review-' in source:
+        raise ValueError('Resolve the release capability before rendering the guide')
+    release = json.loads((ROOT / 'release-input.json').read_text(encoding='utf-8'))
+    review = 'capabilities' in release
+    markers = ('-ConsultantReviewRoot', '--validate-review', '--apply-review', 'Review queue')
+    if any(source.count(marker) != int(review) for marker in markers):
+        raise ValueError('Operating guide disagrees with verified runtime')
     md = MarkdownIt('commonmark', {'html': False}).enable('table')
     tokens = md.parse(source)
     headings = []
@@ -38,12 +46,19 @@ def render():
     pieces.append('</section>')
     nav = ['<a class="tab-btn active" href="#overview" aria-current="location">Overview</a>']
     labels = ['Prerequisites', 'App registration', 'Power BI access', 'Certificate', 'Run audit', 'Reports']
-    assert len(headings) == len(labels), 'Update guide navigation for changed README sections'
+    targets = ['prerequisites', 'customer-app-registration', 'required-enable-power-bi-admin-api-access',
+               'required-import-the-customer-certificate-before-running-an-audit', 'run', 'open-the-reports']
+    if labels[-1] == 'Licence':
+        targets.append('licence-key-required')
+    if [slug for _, slug, _ in headings] != targets or len(labels) != len(targets):
+        raise ValueError('Operating guide navigation changed')
     for position, (start, slug, label) in enumerate(headings):
         stop = headings[position + 1][0] if position + 1 < len(headings) else len(tokens)
         pieces.append(f'<section class="card guide-section" aria-labelledby="{slug}">')
         pieces.append(f'<div class="section-step" aria-hidden="true">STEP {position + 1:02d}</div>')
-        pieces.append(md.renderer.render(tokens[start:stop], md.options, {}))
+        section = md.renderer.render(tokens[start:stop], md.options, {})
+        table_label = 'Review results and next steps' if slug == 'open-the-reports' else 'Common audit parameters'
+        pieces.append(section.replace('<table>', f'<div class="table-wrap" role="region" aria-label="{table_label}" tabindex="0"><table>'))
         pieces.append('</section>')
         nav.append(f'<a class="tab-btn" href="#{slug}">{html.escape(labels[position])}</a>')
     content = ''.join(pieces)
@@ -56,7 +71,6 @@ def render():
         return (f'<div class="code-block"><div class="code-toolbar"><span>{label}</span>{button}</div>'
                 f'<pre tabindex="0"><code class="language-{html.escape(language)}">{body}</code></pre></div>')
     content = re.sub(r'<pre><code class="language-([^"]+)">([\s\S]*?)</code></pre>', code_block, content)
-    content = content.replace('<table>', '<div class="table-wrap" role="region" aria-label="Common audit parameters" tabindex="0"><table>')
     content = content.replace('</table>', '</table></div>')
     # Reuse the heatmap's actual design tokens and embedded brand asset.
     heatmap = (ROOT / 'runtime-source/postprocess/M365-Heatmap.ps1').read_text(encoding='utf-8-sig')
@@ -64,6 +78,9 @@ def render():
     light = re.search(r':root\[data-theme="light"\]\{[\s\S]*?\n\}', heatmap).group()
     logo = re.search(r'<img\s+src="(data:image/[^"]+)"\s+alt="EASI"', heatmap).group(1)
     values = {
+        'SUMMARY': ('Set up the customer, run the audit and optionally review answers before sharing the reports.'
+                    if review else 'Set up the customer, run the audit and open the final reports.'),
+        'REPORT_LABEL': 'Reports and optional review' if review else 'Final deliverables',
         'TITLE': html.escape(title),
         'THEME_TOKENS': dark + '\n' + light,
         'FONTS': (ROOT / 'instructions-fonts.css').read_text(encoding='utf-8'),

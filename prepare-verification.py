@@ -8,6 +8,7 @@ prefix='''param([string]$PackageRoot = (Join-Path $PSScriptRoot 'memory-report-r
 $ErrorActionPreference='Stop'
 $env:LOA_OUTPUT_PROFILE='Secure'
 . "$PSScriptRoot/test-memory-load.ps1" -RuntimeRoot $PackageRoot
+$skuData=$sku
 $verificationRoot=Join-Path $PSScriptRoot ('memory-verification-'+[guid]::NewGuid().ToString('N').Substring(0,8))
 [IO.Directory]::CreateDirectory($verificationRoot)|Out-Null
 $parsed=0
@@ -31,12 +32,21 @@ foreach($moduleName in @('Helpers','ScenarioEngine','UserContext','OutputWriter'
 $scenarios=@(Import-Scenarios -Path (Join-Path $PackageRoot 'scenarios'))
 if($scenarios.Count -ne 71){throw 'Scenario count mismatch'}
 $sku=Initialize-SkuData -ScriptRoot $PackageRoot
+$skuData=$sku
 $parsed=0
 foreach($name in $global:LoaMemoryFiles.Keys | Where-Object {$_ -match '\\.ps(m|d)?1$'}) {$null=Get-LoaMemoryScript $name;$parsed++}
 '''
+if (ROOT/'release-input.json').is_file() and json.loads((ROOT/'release-input.json').read_text()).get('capabilities',{}).get('consultantReview'):
+    native_prefix+="""
+if ((Get-LoaMemoryReviewCapability) -ne 1) {throw 'Expected review-capable native fixture'}
+Import-LoaMemoryReview
+foreach ($command in 'Invoke-LoaConsultantReview','Read-LoaReproduceArchive','New-LoaReproduceStage','Invoke-LoaSecureReviewRender') {
+    if (!(Get-Command $command -CommandType Function -ErrorAction SilentlyContinue)) {throw "Missing review export $command"}
+}
+"""
 native=native_prefix+s[s.index('$entryText ='):]
 native=native.replace("$entryText = Get-LoaMemoryText 'Invoke-M365LOA.ps1'","$entryText = Get-LoaMemoryText 'verification/original-entry.ps1'")
-native=native.replace("$jsFile = Join-Path $verificationRoot", "$jsFile = Join-Path $verificationRoot")
+
 (ROOT/'report-fixture-entry.ps1').write_text(native,encoding='utf-8')
 tests=ROOT/'scenario-tests'
 tests.mkdir(exist_ok=True)

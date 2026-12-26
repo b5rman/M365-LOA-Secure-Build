@@ -14,10 +14,64 @@ using System.Text.RegularExpressions;
 
 [assembly: SupportedOSPlatform("windows")]
 
-internal static class Program
+internal static partial class Program
 {
     private static readonly byte[] Aad = Encoding.UTF8.GetBytes("M365-LOA-Package-v1");
     private static volatile bool cancelled;
+
+    // Implemented by pack.py only for a verified review-capable runtime.
+    static partial void EnableReview(ref bool enabled);
+    private sealed record ReviewRequest(string Operation, string Folder, string? Destination,
+                                        int? SupersedeRevision, string? CorrectionReason);
+
+    private static ReviewRequest? ParseReview(string[] args, bool enabled, bool probe)
+    {
+        bool apply = args.FirstOrDefault() == "--apply-review";
+        if (!apply && args.FirstOrDefault() != "--validate-review")
+        {
+            if (args.Contains("-ConsultantReviewRoot", StringComparer.OrdinalIgnoreCase))
+            {
+                string? profile = Environment.GetEnvironmentVariable("LOA_OUTPUT_PROFILE");
+                if (!string.IsNullOrEmpty(profile) && !profile.Equals("Secure", StringComparison.OrdinalIgnoreCase))
+                    throw new ArgumentException("Consultant review requires the Secure output profile.");
+                for (int i = 0; i < args.Length; i++)
+                    if (args[i].Equals("-OutputProfile", StringComparison.OrdinalIgnoreCase) &&
+                        (i + 1 == args.Length || !args[i + 1].Equals("Secure", StringComparison.OrdinalIgnoreCase)))
+                        throw new ArgumentException("Consultant review requires the Secure output profile.");
+            }
+            foreach (string arg in args.Skip(probe ? 1 : 0))
+            {
+                if (arg is "--apply-review" or "--validate-review" ||
+                    arg.Equals("-ConsultantReviewFolder", StringComparison.OrdinalIgnoreCase) ||
+                    ((probe || !enabled) && arg.Equals("-ConsultantReviewRoot", StringComparison.OrdinalIgnoreCase)))
+                    throw new ArgumentException("Unsupported review command or mixed launcher options.");
+            }
+            return null;
+        }
+        if (!enabled) throw new ArgumentException("This version does not support review.");
+        var options = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        for (int i = 1; i < args.Length; i += 2)
+        {
+            string key = args[i].ToLowerInvariant();
+            if ((key != "-consultantreviewfolder" &&
+                 !(apply && key is "-destination" or "-supersederevision" or "-correctionreason")) ||
+                i + 1 >= args.Length || string.IsNullOrWhiteSpace(args[i + 1]) ||
+                args[i + 1].StartsWith('-') || !options.TryAdd(key, args[i + 1]))
+                throw new ArgumentException("Invalid review options. Run M365-LOA.exe --help.");
+        }
+        if (!options.TryGetValue("-consultantreviewfolder", out string? folder) ||
+            apply != options.ContainsKey("-destination"))
+            throw new ArgumentException("Missing review path. Run M365-LOA.exe --help.");
+        int? revision = null;
+        string? reason = options.GetValueOrDefault("-correctionreason");
+        if (options.TryGetValue("-supersederevision", out string? number) || reason != null)
+        {
+            if (reason == null || !int.TryParse(number, out int parsed) || parsed < 1)
+                throw new ArgumentException("Supply both a positive revision and a correction reason.");
+            revision = parsed;
+        }
+        return new(apply ? "Apply" : "Validate", folder, options.GetValueOrDefault("-destination"), revision, reason);
+    }
 
     public static int Main(string[] args)
     {
@@ -30,12 +84,20 @@ internal static class Program
         Console.CancelKeyPress += (_, e) => { cancelled = true; e.Cancel = true; };
         try
         {
+            bool reviewEnabled = false;
+            EnableReview(ref reviewEnabled);
             if (args.Length == 1 && args[0] is "--help" or "-h" or "-?")
             {
                 Console.WriteLine("M365 LOA - Secure edition (Windows x64)");
                 Console.WriteLine("Usage: M365-LOA.exe [audit parameters]");
                 Console.WriteLine("Example: M365-LOA.exe -ReportPeriod D90 -OutputFolder C:\\LOA\\Customer");
                 Console.WriteLine("Outputs: heatmap HTML, customer Excel and remediation HTML.");
+                if (reviewEnabled)
+                {
+                    Console.WriteLine("Audit with private review: -ConsultantReviewRoot <path>");
+                    Console.WriteLine("--validate-review -ConsultantReviewFolder <path>");
+                    Console.WriteLine("--apply-review -ConsultantReviewFolder <path> -Destination <path> [-SupersedeRevision <int> -CorrectionReason <text>]");
+                }
                 Console.WriteLine("--check             Verify package and installed prerequisites; no tenant connection.");
                 Console.WriteLine("--version           Print this distribution version.");
                 Console.WriteLine("--audit-log-probe    Run the operational audit-log probe; pass -Days / -WaitMinutes.");
@@ -51,7 +113,8 @@ internal static class Program
 
             bool check = args.Length == 1 && args[0] == "--check";
             bool probe = args.Length > 0 && args[0] == "--audit-log-probe";
-            if (args.Length > 0 && args[0].StartsWith("--", StringComparison.Ordinal) && !check && !probe)
+            ReviewRequest? review = ParseReview(args, reviewEnabled, probe);
+            if (review == null && args.Length > 0 && args[0].StartsWith("--", StringComparison.Ordinal) && !check && !probe)
                 throw new ArgumentException("Unknown launcher option. Run M365-LOA.exe --help.");
             string pwsh = FindPowerShell();
             string install = Path.GetFullPath(AppContext.BaseDirectory);
@@ -71,9 +134,10 @@ internal static class Program
             runtime = Path.Combine(runtimeParent, "run-" + Guid.NewGuid().ToString("N"));
             CreatePrivateDirectory(runtime);
             ExtractArchive(archive, runtime);
-            CopyExternalInputs(install, caller, runtime);
+            if (review == null) CopyExternalInputs(install, caller, runtime);
+            CopyPricingInput(install, runtime);
 
-            string entry = probe ? "tools/Invoke-AuditLogProbe.ps1" : "Invoke-M365LOA.ps1";
+            string entry = review != null ? "Review" : probe ? "tools/Invoke-AuditLogProbe.ps1" : "Invoke-M365LOA.ps1";
             ProcessStartInfo start = new(pwsh)
             {
                 UseShellExecute = false,
@@ -100,8 +164,22 @@ internal static class Program
                     metadataWriter.WriteStartObject();
                     metadataWriter.WriteString("RuntimeRoot", runtime);
                     metadataWriter.WriteString("Entry", entry);
+                    metadataWriter.WriteNumber("ReviewVersion", reviewEnabled ? 1 : 0);
+                    if (review != null)
+                    {
+                        metadataWriter.WriteStartObject("Review");
+                        metadataWriter.WriteString("Operation", review.Operation);
+                        metadataWriter.WriteString("ConsultantReviewFolder", review.Folder);
+                        if (review.Destination != null) metadataWriter.WriteString("Destination", review.Destination);
+                        if (review.SupersedeRevision is int revision)
+                        {
+                            metadataWriter.WriteNumber("SupersedeRevision", revision);
+                            metadataWriter.WriteString("CorrectionReason", review.CorrectionReason);
+                        }
+                        metadataWriter.WriteEndObject();
+                    }
                     metadataWriter.WriteStartArray("Arguments");
-                    foreach (string arg in probe ? args.Skip(1) : args) metadataWriter.WriteStringValue(arg);
+                    if (review == null) foreach (string arg in probe ? args.Skip(1) : args) metadataWriter.WriteStringValue(arg);
                     metadataWriter.WriteEndArray();
                     metadataWriter.WriteEndObject();
                 }
@@ -126,7 +204,7 @@ internal static class Program
             var nextUpdate = TimeSpan.FromMinutes(3);
             while (!child.WaitForExit(1000))
             {
-                if (!probe && !cancelled && auditTimer.Elapsed >= nextUpdate)
+                if (review == null && !probe && !cancelled && auditTimer.Elapsed >= nextUpdate)
                 {
                     TimeSpan elapsed = auditTimer.Elapsed;
                     string elapsedText = $"{(int)elapsed.TotalHours:00}:{elapsed.Minutes:00}:{elapsed.Seconds:00}";
@@ -326,6 +404,10 @@ internal static class Program
         if (selected != null) File.Copy(selected, Path.Combine(runtime, "LOA-Connection.json"));
         string? engagement = new[] { Path.Combine(install, "LOA-Engagement.json"), Path.Combine(caller, "LOA-Engagement.json") }.FirstOrDefault(File.Exists);
         if (engagement != null) File.Copy(engagement, Path.Combine(runtime, "LOA-Engagement.json"));
+    }
+
+    private static void CopyPricingInput(string install, string runtime)
+    {
         string prices = Path.Combine(install, "data", "M365SkuPricing.csv");
         if (File.Exists(prices)) File.Copy(prices, Path.Combine(runtime, "data", "M365SkuPricing.csv"), overwrite: true);
     }
