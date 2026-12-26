@@ -38,6 +38,77 @@ if ((Select-HostPath) -ne (Join-Path $env:LOA_TEST_ROOT '7/pwsh.exe')) { throw '
             result=subprocess.run(['pwsh','-NoProfile','-NonInteractive','-Command',harness],capture_output=True,text=True,timeout=60,env=env)
             self.assertEqual(result.returncode,0,result.stdout+result.stderr)
 
+    def test_interactive_review_menu(self):
+        with tempfile.TemporaryDirectory(prefix='loa-menu-') as scratch:
+            assembly=compile_launcher(ROOT,Path(scratch)/'build')
+            root=Path(scratch)/'private reviews'
+            folder=root/('a'*32)
+            folder.mkdir(parents=True)
+            (folder/'ConsultantReview.xlsx').touch()
+            (root/('B'*32)).mkdir()
+            (root/('B'*32)/'ConsultantReview.xlsx').touch()
+            (root/'unrelated').mkdir()
+            (root/'unrelated/ConsultantReview.xlsx').touch()
+            harness=r'''
+$ErrorActionPreference='Stop'
+$type=[Reflection.Assembly]::LoadFrom($env:LOA_TEST_ASSEMBLY).GetType('Program')
+$method=$type.GetMethod('ReviewMenu',[Reflection.BindingFlags]'Static,NonPublic')
+$calls=[Collections.Generic.List[string]]::new()
+$run=[Func[string[],int]]{
+    param($cmd)
+    $calls.Add(($cmd -join '|'))
+    if ($cmd[0] -eq '--validate-review') { return $validation }
+    return 0
+}
+function Test-Choice($lines,$validation,$expected,$code=0) {
+    $calls.Clear()
+    [Console]::SetIn([IO.StringReader]::new($lines))
+    $result=$method.Invoke($null,@([Func[string]]{return $env:LOA_TEST_ROOT},$run))
+    if ($result -ne $code -or ($calls -join ';') -cne $expected) { throw "Unexpected menu result $result / $calls" }
+}
+$root=$env:LOA_TEST_ROOT
+# Directory enumeration expands the runner account's short TEMP aliases.
+$folder=[IO.DirectoryInfo]::new((Join-Path $root ('a'*32))).FullName
+$validate="--validate-review|-ConsultantReviewFolder|$folder"
+$apply="--apply-review|-ConsultantReviewFolder|$folder|-Destination|$root-reviewed-$('a'*32)"
+$scope=$type.GetMethod('DefaultReviewRoot',[Reflection.BindingFlags]'Static,NonPublic')
+$config=Join-Path $root 'connection.json'
+function Get-QueueRoot($tenant) {
+    @{TenantId=$tenant} | ConvertTo-Json | Set-Content -LiteralPath $config -Encoding utf8BOM
+    $scope.Invoke($null,@([string]$config))
+}
+foreach ($bad in '[]','null','"customer"','42','true') {
+    Set-Content -LiteralPath $config -Value $bad
+    try { $scope.Invoke($null,@([string]$config)); throw 'Expected a recoverable configuration error' }
+    catch { if ($_.Exception.GetBaseException() -isnot [IO.InvalidDataException]) { throw } }
+}
+$id=[guid]::NewGuid().ToString()
+$first=Get-QueueRoot $id
+if ($first -ne (Get-QueueRoot $id.ToUpperInvariant()) -or $first -eq (Get-QueueRoot ([guid]::NewGuid().ToString()))) {
+    throw 'Customer queues not separated'
+}
+Test-Choice 'q' 0 ''
+Test-Choice '' 0 ''
+Test-Choice "bad`n1" 0 "-ConsultantReviewRoot|$root"
+Test-Choice '3' 0 '--check'
+Test-Choice '4' 0 '-OutputProfile|Secure'
+Test-Choice "2`n2`nq" 0 ''
+Test-Choice "2`n1`ny" 130 $validate 130
+Test-Choice "2`n1`ny" 2 $validate 2
+Test-Choice "2`n1`ny" 1 $validate 1
+Test-Choice "2`n1`nn" 0 $validate
+Test-Choice "2`n1" 0 $validate
+Test-Choice "2`n1`nc`n0`nReason" 0 $validate 1
+Test-Choice "2`n1`nc`n2`n-invalid" 0 $validate 1
+Test-Choice "2`n1`nc`n2`nReason`nn" 0 $validate
+Test-Choice "2`n1`ny" 0 "$validate;$apply"
+Test-Choice "2`n1`nc`n2`nUpdated evidence`ny" 0 "$validate;$apply|-SupersedeRevision|2|-CorrectionReason|Updated evidence"
+'''
+            env={**os.environ,'LOA_TEST_ASSEMBLY':str(assembly),'LOA_TEST_ROOT':str(root)}
+            result=subprocess.run(['pwsh','-NoProfile','-NonInteractive','-Command',harness],
+                                  capture_output=True,text=True,timeout=60,env=env)
+            self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+
     def test_runtime_version_probe(self):
         for version, expected in [('7.6.4',1), ('7.7.0-preview.2',1), ('7.7.0',77), ('8.0.0',77)]:
             with self.subTest(version=version):

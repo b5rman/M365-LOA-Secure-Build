@@ -130,6 +130,11 @@ function node { $args | ConvertTo-Json -Compress; $global:LASTEXITCODE=0 }
                     with self.subTest(contract=value),self.assertRaisesRegex(ValueError,'contract'):
                         validate_guides(files,{'runtime_contract':value})
             if review:
+                for version in (0,2,True,None):
+                    with self.assertRaises(ValueError):
+                        validate_guides(files,dict(release,review_menu_version=version))
+                with self.assertRaises(ValueError):
+                    validate_guides(files,{k:v for k,v in release.items() if k!='review_menu_version'})
                 with self.assertRaises(ValueError):
                     validate_guides(files,{'runtime_contract':'loa-runtime-v1'})
                 page=files['INSTRUCTIONS.html']

@@ -22,6 +22,9 @@ def unique_fields(pairs):
 
 def validate_guides(files,release):
     review='capabilities' in release
+    menu='review_menu_version' in release
+    if menu and (not review or type(release['review_menu_version']) is not int or release['review_menu_version']!=1):
+        raise ValueError('Unsupported review menu version')
     if review:
         caps=release['capabilities']
         if (caps!={'consultantReview':REVIEW}
@@ -35,8 +38,11 @@ def validate_guides(files,release):
         raise ValueError('Unsupported runtime contract')
     for name in ('README.md','INSTRUCTIONS.html'):
         text=files[name].decode('utf-8')
-        for anchor in ('-ConsultantReviewRoot','--validate-review','--apply-review','Review queue',REVIEW_CONNECTION):
-            expected=1 if review else 0
+        required={'Review queue':review, REVIEW_CONNECTION:review, 'Start new assessment':menu,
+                  'Continue an existing review':menu, 'ConsultantReview.xlsx':review}
+        for command in ('-ConsultantReviewRoot','--validate-review','--apply-review'):
+            required[command]=review and not menu
+        for anchor,expected in required.items():
             if text.count(anchor)!=expected:
                 raise ValueError('Guide disagrees with review capability: '+name)
         heading='## Licence key required' if name=='README.md' else '<h2 id="licence-key-required">Licence key required</h2>'
@@ -46,10 +52,14 @@ def validate_guides(files,release):
     if review:
         html=files['INSTRUCTIONS.html'].decode('utf-8')
         tabs=re.findall(r'<a class="tab-btn[^"]*" href="#([^"]+)"[^>]*>([^<]+)</a>',html)
-        if tabs!=[('overview','Overview'),('prerequisites','Prerequisites'),
+        expected_tabs=[('overview','Overview'),('prerequisites','Prerequisites'),
                   ('customer-app-registration','App registration'),('required-enable-power-bi-admin-api-access','Power BI access'),
                   ('required-import-the-customer-certificate-before-running-an-audit','Certificate'),
-                  ('run','Run audit'),('open-the-reports','Reports'),('licence-key-required','Licence')]:
+                  ('run','Run audit'),('open-the-reports','Reports'),('licence-key-required','Licence')]
+        if menu:
+            expected_tabs[5:7]=[('run','Run assessment'),('consultant-review','Consultant review'),
+                                ('open-the-reports','Customer reports')]
+        if tabs!=expected_tabs:
             raise ValueError('Guide navigation changed')
 
 def read_base(source):

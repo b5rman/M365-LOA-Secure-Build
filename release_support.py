@@ -206,6 +206,7 @@ def prepare_build(tool,source,build,version,commit,pwsh):
         from source_compatibility import verify_revision_export
         verify_revision_export(source,commit,snapshot,contract)
         configuration['capabilities']={'consultantReview':review_capability}
+        configuration['review_menu_version']=1
     elif contract_name=='loa-runtime-v2':
         raise ReleaseError('Missing review capability')
     if contract:
