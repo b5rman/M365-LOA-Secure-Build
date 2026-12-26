@@ -8,8 +8,8 @@ class CompanyPackageTests(unittest.TestCase):
     def base(self,extra=None):
         files={n:('fixture '+n).encode() for n in BASE_FILES-{'SHA256SUMS.txt'}}
         files['RELEASE.json']=json.dumps({'product':'M365-LOA Secure','version':'0.9.233','licensing':{'mode':'online-every-audit'}}).encode()
-        files['README.md']=b'## Licence key required\n\nPlace the separately supplied key. The key is deliberately excluded from the ZIP.'
-        files['INSTRUCTIONS.html']=b'<section><h2 id="licence-key-required">Licence key required</h2><p>Place the separately supplied key. The key is deliberately excluded from the ZIP.</p></section>'
+        files['README.md']=b'## Licence key required\n\nPlace the separately supplied key. An internet connection is required when starting an audit. The key is deliberately excluded from the ZIP.'
+        files['INSTRUCTIONS.html']=b'<section><h2 id="licence-key-required">Licence key required</h2><p>Place the separately supplied key. An internet connection is required when starting an audit. The key is deliberately excluded from the ZIP.</p></section>'
         files['SHA256SUMS.txt']=''.join(hashlib.sha256(data).hexdigest()+'  '+name+'\n' for name,data in sorted(files.items())).encode()
         if extra:files.update(extra)
         path=self.root/'base.zip'
@@ -105,6 +105,38 @@ function node { $args | ConvertTo-Json -Compress; $global:LASTEXITCODE=0 }
             self.assertNotIn(b'deliberately excluded',z.read(PREFIX+'README.md'))
             for row in z.read(PREFIX+'SHA256SUMS.txt').decode().splitlines():
                 digest,name=row.split('  ',1);self.assertEqual(digest,hashlib.sha256(z.read(PREFIX+name)).hexdigest())
+    def test_derived_guide_variants_and_inconsistent_metadata(self):
+        sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
+        try:
+            from test_release_licence import guide_zip,check_guide
+        finally:
+            sys.path.pop(0)
+        from company_package import validate_guides
+        for review in (False,True):
+            folder=self.root/str(review)
+            source=guide_zip(folder,review)
+            files,release,_=read_base(source)
+            result=prepare(source,folder/'package','Example','12345678-1234-4123-8123-123456789abc','loa_'+'a'*64,None)
+            check_guide(self,result['pendingZip'],review,True)
+            with self.assertRaises(ValueError):
+                validate_guides(files,dict(release,capabilities={'consultantReview':{'version':2}}))
+            if not review:
+                validate_guides(files,{})
+                registry=Path(__file__).resolve().parents[1]/'release-assets/legacy-contracts.json'
+                versions=json.loads(registry.read_bytes())['commits'].values()
+                for value in ['loa-runtime-v1']+['legacy-'+row['version'] for row in versions]:
+                    validate_guides(files,{'runtime_contract':value})
+                for value in ('loa-runtime-v3','legacy-0.9.999',None,'',[],{}):
+                    with self.subTest(contract=value),self.assertRaisesRegex(ValueError,'contract'):
+                        validate_guides(files,{'runtime_contract':value})
+            if review:
+                with self.assertRaises(ValueError):
+                    validate_guides(files,{'runtime_contract':'loa-runtime-v1'})
+                page=files['INSTRUCTIONS.html']
+                files['INSTRUCTIONS.html']=page.replace(b'href="#run"',b'href="#swap"').replace(b'href="#open-the-reports"',b'href="#run"').replace(b'href="#swap"',b'href="#open-the-reports"')
+                with self.assertRaisesRegex(ValueError,'navigation'):
+                    validate_guides(files,release)
+
     def test_customer_files_are_rejected(self):
         with self.assertRaises(ValueError):read_base(self.base({'customer.pfx':b'secret'}))
     def test_changed_zip_receipt_rejected(self):

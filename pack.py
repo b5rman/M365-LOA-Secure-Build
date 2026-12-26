@@ -1,8 +1,9 @@
 from pathlib import Path
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-import io, json, os, shutil, sys, zipfile
+import hashlib, io, json, os, shutil, sys, zipfile
 
 ROOT=Path(__file__).resolve().parent
+review = None
 fixture='--fixture' in sys.argv
 report_fixture='--report-fixture' in sys.argv
 assert not (fixture and report_fixture)
@@ -41,7 +42,23 @@ if fixture:
 else:
     source=ROOT/'memory-source'
     files={p.relative_to(source).as_posix():p.read_bytes() for p in source.rglob('*') if p.is_file()}
-    assert len(files)==100
+    receipt=json.loads((ROOT/'memory-manifest.json').read_text())
+    if receipt != {name:hashlib.sha256(data).hexdigest() for name,data in files.items()}:
+        raise ValueError('Memory payload differs from verified export')
+    contract=ROOT/'source-runtime-contract.json'
+    if contract.exists():
+        from source_compatibility import validate_manifest, parse_json, MEMORY_TESTS, MANIFEST, EXPORTER
+        doc=parse_json(contract.read_text(encoding='utf-8-sig'))
+        available=set(files)|MEMORY_TESTS|{MANIFEST,EXPORTER,'tools/Invoke-LoaSuite.ps1'}
+        validated=validate_manifest(doc,available)
+        if set(validated['files'])!=set(files):
+            raise ValueError('Memory inventory differs from runtime contract')
+        review=validated.get('review_capability')
+    release=json.loads((ROOT/'release-input.json').read_text())
+    if release.get('capabilities',{}).get('consultantReview')!=review:
+        raise ValueError('Release and runtime review capability differ')
+    if review and hashlib.sha256(contract.read_bytes()).hexdigest()!=release['runtime_manifest_sha256']:
+        raise ValueError('Review contract changed after verification')
     if report_fixture:
         files['verification/original-entry.ps1']=files['Invoke-M365LOA.ps1']
         files['Invoke-M365LOA.ps1']=(ROOT/'report-fixture-entry.ps1').read_bytes()
@@ -55,4 +72,7 @@ nonce=os.urandom(12)
 cipher=AESGCM(key).encrypt(nonce,buffer.getvalue(),b'M365-LOA-Package-v1')
 (project/'payload.bin').write_bytes(b'LOA1'+nonce+cipher[-16:]+cipher[:-16])
 (project/'BuildInfo.cs').write_text('internal static class BuildInfo { internal static readonly byte[] Key = new byte[] {'+','.join(str(b) for b in key)+'}; internal const int FileCount = '+str(len(files))+'; }',encoding='utf-8')
+if review:
+    with (project/'BuildInfo.cs').open('a',encoding='utf-8') as output:
+        output.write('\ninternal static partial class Program { static partial void EnableReview(ref bool enabled) => enabled = true; }\n')
 print(json.dumps({'kind':'fixture' if fixture else 'report-fixture' if report_fixture else 'release','payload_files':len(files),'encrypted_bytes':len(cipher)+16}))

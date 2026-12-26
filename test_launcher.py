@@ -1,8 +1,179 @@
 from pathlib import Path
+import io, struct, zipfile
 import concurrent.futures, json, os, re, shutil, subprocess, sys, tempfile, time, unittest
 
 BUILD = Path(__file__).resolve().parent
 EXE = BUILD/'fixture-publish/M365-LOA.exe'
+
+def controlled_launcher(project):
+    """Compile only in a disposable copy. The signed response replaces HTTP transport, never the gate."""
+    project=Path(project)
+    program=project/'Program.cs'
+    source=program.read_text(encoding='utf-8-sig')
+    transport='new System.Net.Http.HttpClientHandler { AllowAutoRedirect = false }'
+    public='LicenceSettings.Endpoint, LicenceSettings.PublicKey'
+    if source.count(transport)!=1 or source.count(public)!=1:
+        raise ValueError('Offline launcher test requires the production licence adapter')
+    source=source.replace(transport,'new OfflineTransport()').replace(public,
+        '"https://example.invalid/v1/validate", OfflineTransport.PublicKey')
+    program.write_text(source,encoding='utf-8')
+    (project/'OfflineTransport.cs').write_text("""
+using System.Net;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+
+internal sealed class OfflineTransport : HttpMessageHandler
+{
+    static readonly ECDsa Signer = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+    public static string PublicKey => Convert.ToBase64String(Signer.ExportSubjectPublicKeyInfo());
+    static string B64(byte[] value) => Convert.ToBase64String(value).TrimEnd('=').Replace('+','-').Replace('/','_');
+    protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
+    {
+        using var body = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(token));
+        var root = body.RootElement;
+        if (root.EnumerateObject().Count() != 2 || request.RequestUri!.AbsoluteUri != "https://example.invalid/v1/validate")
+            return new(HttpStatusCode.BadRequest);
+        string key = root.GetProperty("key").GetString()!;
+        if (key == "loa_" + new string('c',64)) throw new HttpRequestException("offline");
+        string status = key == "loa_" + new string('a',64) ? "active" : "revoked";
+        long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        byte[] payload = JsonSerializer.SerializeToUtf8Bytes(new {
+            version=1, nonce=root.GetProperty("nonce").GetString(), status, issuedAt=now, expiresAt=now+60,
+            keyHash=Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(key))).ToLowerInvariant()
+        });
+        var signature = Signer.SignData(payload, HashAlgorithmName.SHA256, DSASignatureFormat.IeeeP1363FixedFieldConcatenation);
+        return new(HttpStatusCode.OK) { Content = new StringContent(JsonSerializer.Serialize(new {payload=B64(payload), signature=B64(signature)})) };
+    }
+}
+""",encoding='utf-8')
+    output=project/'publish'
+    result=subprocess.run(['dotnet','publish',project/'Launcher.csproj','-c','Release',
+                           '-p:PublishAot=false','-p:SelfContained=false','-p:PublishSingleFile=true',
+                           '-p:NuGetAudit=false','--source','https://api.nuget.org/v3/index.json','--output',output],cwd=project,capture_output=True,text=True,timeout=180)
+    if result.returncode:
+        raise RuntimeError(result.stdout+result.stderr)
+    return output/'M365-LOA.exe'
+
+
+class ReviewBootstrapTests(unittest.TestCase):
+    def synthetic_payload(self):
+        files = io.BytesIO()
+        with zipfile.ZipFile(files, 'w') as archive:
+            archive.write(BUILD/'memory-loader.ps1', 'memory-loader.ps1')
+            archive.writestr('Invoke-M365LOA.ps1', "param($ConsultantReviewRoot,$OutputProfile) throw 'Unexpected audit'")
+            for module in ('Helpers','TagDisplay','AssessmentText','RemediationText','RemediationEngine',
+                           'ExcelWriter','ReportSnapshot','SecureReports','ReportReproduce','ConsultantReviewWorkbook'):
+                archive.writestr(f'modules/{module}.psm1', 'Export-ModuleMember -Function @()')
+            archive.writestr('modules/ConsultantReview.psm1', """
+function Invoke-LoaConsultantReview {
+    param($Operation,$ConsultantReviewFolder,$Destination,$SupersedeRevision,$CorrectionReason)
+    if (Test-Path -LiteralPath (Join-Path $global:LoaMemoryRoot 'LOA-Connection.json')) { throw 'Read tenant config' }
+    if ($Operation -eq 'Validate' -and $ConsultantReviewFolder -eq 'quoted folder') {
+        return [pscustomobject]@{ExitCode=0; Outcome='Validated'}
+    }
+    if ($Operation -ne 'Apply' -or $ConsultantReviewFolder -ne 'quoted folder' -or $Destination -ne 'new reports' -or
+        $SupersedeRevision -ne 2 -or $CorrectionReason -ne 'correct answer') {throw 'Wrong arguments'}
+    if ((Get-LoaMemoryInventory)['modules/Helpers.psm1'] -cnotmatch '^[A-F0-9]{64}$') {throw 'Missing inventory'}
+    [pscustomobject]@{ExitCode=2; Outcome='Blocked'}
+}
+Export-ModuleMember -Function Invoke-LoaConsultantReview
+""")
+        return files.getvalue(),len(archive.namelist())
+
+    def test_bootstrap_rejects_abbreviated_profile_conflict(self):
+        payload,_=self.synthetic_payload()
+        header=dict(RuntimeRoot=str(BUILD),Entry='Invoke-M365LOA.ps1',ReviewVersion=1,
+                    Arguments=['-ConsultantReviewR','quoted folder','-OutputP','Standard'])
+        data=b''.join(struct.pack('<i',len(part))+part for part in (json.dumps(header).encode(),payload))
+        result=subprocess.run([os.environ.get('LOA_BUILD_PWSH','pwsh'),'-NoProfile','-File',BUILD/'bootstrap.ps1'],
+                              input=data,capture_output=True,timeout=40)
+        self.assertEqual(result.returncode,1)
+        self.assertIn(b'requires the Secure output profile',result.stderr)
+
+    def test_inventory_detects_reference_data_drift(self):
+        with tempfile.TemporaryDirectory(dir=BUILD) as folder:
+            root=Path(folder)
+            (root/'data').mkdir()
+            (root/'data/M365SkuPricing.csv').write_bytes(b'original')
+            shutil.copyfile(BUILD/'memory-loader.ps1',root/'memory-loader.ps1')
+            script="""
+$ErrorActionPreference='Stop'
+$key='data/M365SkuPricing.csv'
+$files=@{$key=[Text.Encoding]::UTF8.GetBytes('embedded')}
+. ./memory-loader.ps1 -Files $files -RuntimeRoot $PWD -ReviewVersion 1
+if((Get-LoaMemoryInventory)[$key] -cne (Get-FileHash $key).Hash){exit 2}
+Set-Content -LiteralPath $key -Value 'changed'
+try {$null=Get-LoaMemoryInventory} catch {if($_.Exception.Message -eq 'Review reference data changed.'){exit 0}}
+exit 1
+"""
+            result=subprocess.run([os.environ.get('LOA_BUILD_PWSH','pwsh'),'-NoProfile','-Command',script],
+                                  cwd=root,capture_output=True,timeout=40)
+            self.assertEqual(result.returncode,0,result.stderr)
+
+    def test_typed_review_dispatch(self):
+        payload,_=self.synthetic_payload()
+        header = dict(RuntimeRoot=str(BUILD), Entry='Review', ReviewVersion=1,
+                      Review=dict(Operation='Apply', ConsultantReviewFolder='quoted folder', Destination='new reports',
+                                  SupersedeRevision=2, CorrectionReason='correct answer'))
+        for version, expected in [(1,2),(0,1)]:
+            header['ReviewVersion']=version
+            data=b''.join(struct.pack('<i',len(part))+part for part in (json.dumps(header).encode(),payload))
+            result=subprocess.run([os.environ.get('LOA_BUILD_PWSH','pwsh'),'-NoProfile','-File',BUILD/'bootstrap.ps1'],
+                                  input=data,capture_output=True,timeout=40)
+            self.assertEqual(result.returncode,expected,result.stderr)
+
+
+    def test_offline_gate_and_routing(self):
+        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+        with tempfile.TemporaryDirectory(dir=BUILD) as folder:
+            root=Path(folder)
+            if 'class LicenceClient' in (BUILD/'launcher/Program.cs').read_text(encoding='utf-8-sig'):
+                project=root/'launcher'
+                project.mkdir()
+                shutil.copyfile(BUILD/'launcher/Program.cs',project/'Program.cs')
+            else:
+                from test_release_licence import guide_fixture, apply_licence_contract, CAPABILITY
+                tool,build=guide_fixture(root)
+                apply_licence_contract(tool,build,CAPABILITY)
+                project=build/'launcher'
+            shutil.copyfile(BUILD/'launcher/Launcher.csproj',project/'Launcher.csproj')
+            shutil.copyfile(BUILD/'bootstrap.ps1',project/'bootstrap.ps1')
+            payload,count=self.synthetic_payload()
+            key=AESGCM.generate_key(256)
+            nonce=os.urandom(12)
+            cipher=AESGCM(key).encrypt(nonce,payload,b'M365-LOA-Package-v1')
+            (project/'payload.bin').write_bytes(b'LOA1'+nonce+cipher[-16:]+cipher[:-16])
+            (project/'BuildInfo.cs').write_text('internal static class BuildInfo { internal static readonly byte[] Key = new byte[] {'+
+                ','.join(map(str,key))+'}; internal const int FileCount = '+str(count)+'; }' +
+                'internal static partial class Program { static partial void EnableReview(ref bool enabled) => enabled=true; }')
+            exe=controlled_launcher(project)
+            (exe.parent/'LOA-Connection.json').write_text('private-connection-canary')
+            def launch(*args):
+                run=subprocess.run([exe,*args],cwd=root,text=True,capture_output=True,timeout=60)
+                self.assertNotIn('private-connection-canary',run.stderr+run.stdout)
+                self.assertFalse((root/'new reports').exists())
+                return run
+            for switch in ('--validate-review','--apply-review','-ConsultantReviewRoot'):
+                self.assertIn(switch,launch('--help').stdout)
+            for profile in ('Standard','invalid'):
+                result=launch('-OutputProfile',profile,'-ConsultantReviewRoot','quoted folder')
+                self.assertEqual(result.returncode,1)
+                self.assertIn('requires the Secure output profile',result.stderr)
+            validate=['--validate-review','-ConsultantReviewFolder','quoted folder']
+            apply=['--apply-review',*validate[1:],'-Destination','new reports','-SupersedeRevision','2','-CorrectionReason','correct answer']
+            for args in (validate+['-Destination','new reports'],apply+['-Days','7'],apply[:-2],apply[:3],
+                         apply+['--check'],validate+validate[1:],validate+['--audit-log-probe'],apply+['--validate-review']):
+                result=launch(*args)
+                self.assertEqual(result.returncode,1)
+                self.assertNotIn('LOA-Licence.key',result.stderr)
+            for letter,expected in [('b','Licence revoked'),('c','Licence validation could not be completed'),('a',None)]:
+                (exe.parent/'LOA-Licence.key').write_text('loa_'+letter*64)
+                for args,code,outcome in ((validate,0,'Validated'),(apply,2,'Blocked')):
+                    result=launch(*args)
+                    self.assertEqual(result.returncode,1 if expected else code,result.stdout+result.stderr)
+                    self.assertIn(expected or outcome,result.stderr if expected else result.stdout)
+
 
 class LauncherTests(unittest.TestCase):
     def setUp(self):
@@ -33,6 +204,16 @@ class LauncherTests(unittest.TestCase):
         version=self.run_tool('--version')
         self.assertEqual(version.returncode,0)
         self.assertIn('2026.11.06',version.stdout)
+    def test_legacy_fixture_rejects_review_and_mixed_modes(self):
+        self.assertNotIn('--apply-review', self.run_tool('--help').stdout)
+        for arguments in [('--apply-review','-ConsultantReviewFolder','private run','-Destination','new reports'),
+                          ('--validate-review','-ConsultantReviewFolder','private run'),
+                          ('--audit-log-probe','--validate-review'), ('-Days','7','--apply-review'),
+                          ('--check','--apply-review'), ('-ConsultantReviewRoot','private run')]:
+            result=self.run_tool(*arguments)
+            self.assertNotEqual(result.returncode,0)
+            self.assertFalse((self.install/'output').exists())
+
     def test_default_output_external_and_cleanup(self):
         run=self.run_tool()
         self.assertNotIn('Still running (elapsed ',run.stdout)

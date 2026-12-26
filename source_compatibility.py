@@ -1,6 +1,6 @@
 """Read-only compatibility checks against immutable LOA Git revisions."""
 from pathlib import Path, PurePosixPath
-import json, os, re, subprocess
+import io, json, os, re, subprocess
 
 MANIFEST='packaging/loa-runtime-contract.json'
 EXPORTER='tools/Export-LoaRuntime.ps1'
@@ -28,8 +28,32 @@ def safe_path(value):
     return value
 
 
+REVIEW_MODULES = {f'modules/{name}.psm1' for name in (
+    'AssessmentText', 'AuditLogCollection', 'CaConsultantDiagnostics', 'Classes',
+    'ComplianceCollection', 'Connection', 'ConsultantReview', 'ConsultantReviewWorkbook',
+    'DocxFinalize', 'EntraCollection', 'ExcelWriter', 'ExoCollection',
+    'GraphCollection', 'Helpers', 'OutputWriter', 'PbiActivityCollection',
+    'PstnCollection', 'RemediationEngine', 'RemediationText', 'ReportReproduce',
+    'ReportSnapshot', 'ScenarioEngine', 'SecureReports', 'SignInLogCollection',
+    'SkuInventory', 'SummaryEngine', 'TagDisplay', 'TargetLicense',
+    'UserContext',
+)}
+REVIEW_CAPABILITY = {'version': 1, 'privateSchema': 1, 'module': 'modules/ConsultantReview.psm1'}
+
+
 def validate_manifest(doc,available,modes=None):
-    if not isinstance(doc,dict) or type(doc.get('schemaVersion')) is not int or doc['schemaVersion']!=1:raise ValueError('Unsupported LOA runtime schemaVersion; update Secure tooling')
+    if not isinstance(doc,dict) or type(doc.get('schemaVersion')) is not int or doc['schemaVersion'] not in (1, 2):
+        raise ValueError('Unsupported LOA runtime schemaVersion; update Secure tooling')
+    version = doc['schemaVersion']
+    review = None
+    if version == 1 and any(key.casefold() == 'capabilities' for key in doc):
+        raise ValueError('Runtime v1 cannot advertise review capabilities')
+    if version == 2:
+        caps = doc.get('capabilities')
+        if caps != {'consultantReview': REVIEW_CAPABILITY} or any(
+                type(caps['consultantReview'][key]) is not int for key in ('version', 'privateSchema')):
+            raise ValueError('Unsupported review capability')
+        review = caps['consultantReview'].copy()
     if type(doc.get('memorySourceVersion')) is not int or doc['memorySourceVersion']!=1:raise ValueError('Unsupported LOA memorySourceVersion; update Secure tooling')
     if doc.get('entryPoints')!=ENTRIES or doc.get('classSource')!='modules/Classes.psm1' or doc.get('moduleDirectory')!='modules' or doc.get('scenarioDirectory')!='scenarios':raise ValueError('Unsupported runtime entry/module contract')
     for field,expected in [('profiles',{'Standard','Secure'}),('reportScripts',REPORTS),('dataFiles',DATA),('memoryTestFiles',MEMORY_TESTS)]:
@@ -49,6 +73,8 @@ def validate_manifest(doc,available,modes=None):
             if len(p.parts)!=2 or p.parts[0]!=directory or p.suffix!=extension:raise ValueError('Invalid runtime inventory path: '+name)
         names.update(values)
     if 'modules/Classes.psm1' not in names:raise ValueError('Missing declared runtime class source')
+    if version == 2 and set(doc['moduleFiles']) != REVIEW_MODULES:
+        raise ValueError('Unsupported review module inventory')
     required=names|MEMORY_TESTS|{MANIFEST,EXPORTER,'tools/Invoke-LoaSuite.ps1'}
     # Inspect case aliases BEFORE selecting exact-case logical paths. A Windows
     # checkout cannot represent two Git entries that differ only by directory case.
@@ -74,7 +100,7 @@ def validate_manifest(doc,available,modes=None):
         if modes is not None and modes.get(name) not in ('100644','100755'):raise ValueError('Runtime input is not a regular Git file: '+name)
     count=sum(n.startswith('scenarios/') for n in names)
     if count<1:raise ValueError('Runtime contract contains no scenarios')
-    return {'contract':'loa-runtime-v1','manifest':doc,'files':sorted(names),'scenario_count':count}
+    return {'contract':f'loa-runtime-v{version}','review_capability':review,'manifest':doc,'files':sorted(names),'scenario_count':count}
 
 
 def no_links(path):
@@ -102,12 +128,16 @@ def snapshot_contract(source):
     return validate_manifest(doc,available)
 
 
-def git_bytes(source,*args):
+MAX_BLOB_BYTES = 16 * 1024 * 1024
+MAX_BATCH_BYTES = 64 * 1024 * 1024
+
+
+def git_bytes(source,*args,requests=None,max_bytes=16*1024*1024):
     env=os.environ.copy()
     for key in ('GIT_DIR','GIT_WORK_TREE','GIT_INDEX_FILE','GIT_COMMON_DIR'):env.pop(key,None)
-    result=subprocess.run(['git','--no-replace-objects','-C',str(source),*args],capture_output=True,timeout=60,env=env,creationflags=subprocess.CREATE_NO_WINDOW if os.name=='nt' else 0)
+    result=subprocess.run(['git','--no-replace-objects','-C',str(source),*args],input=requests,capture_output=True,timeout=60,env=env,creationflags=subprocess.CREATE_NO_WINDOW if os.name=='nt' else 0)
     if result.returncode:raise ValueError('Could not read selected source revision from Git')
-    if len(result.stdout)>16*1024*1024:raise ValueError('Source metadata exceeds supported size')
+    if len(result.stdout)>max_bytes:raise ValueError('Git output exceeds supported size')
     return result.stdout
 
 
@@ -143,3 +173,81 @@ def check_revision(source,commit,tool):
     except (ValueError,OSError,subprocess.SubprocessError) as error:
         result['reason']=str(error)
     return result
+
+
+def check_review_checkout(source, commit, contract):
+    """Validate the test checkout before reading the selected revision's raw blobs."""
+    source = Path(source)
+    selected = check_revision(source, commit, Path(__file__).parent)
+    if not selected['compatible'] or selected['contract'] != 'loa-runtime-v2':
+        raise ValueError('Selected revision lacks a supported review contract')
+    manifest = parse_json(git_bytes(source, 'show', commit + ':' + MANIFEST).decode('utf-8-sig'))
+    if manifest != contract['manifest'] or contract != snapshot_contract(source):
+        raise ValueError('Selected review contract changed')
+    names = [*contract['files'], MANIFEST, EXPORTER]
+    if git_bytes(source, 'diff', '--no-ext-diff', '--name-only', commit, '--', *names):
+        raise ValueError('Runtime checkout differs from selected revision')
+    return names
+
+
+def revision_blobs(source, commit, names):
+    # Check sizes before capturing content. Fetch only the immutable object IDs
+    # we measured, and count duplicate objects once per requested path.
+    names = tuple(names)
+    requests = ''.join(f'{commit}:{safe_path(name)}\n' for name in names).encode('utf-8')
+    metadata = io.BytesIO(git_bytes(source, 'cat-file', '--batch-check', requests=requests))
+    objects = []
+    total = 0
+    for name in names:
+        row = re.fullmatch(rb'([0-9a-f]{40}) blob ([0-9]+)\n', metadata.readline())
+        if not row:
+            raise ValueError('Invalid runtime blob metadata: ' + name)
+        size = int(row[2])
+        if size > MAX_BLOB_BYTES:
+            raise ValueError(f'Runtime file exceeds {MAX_BLOB_BYTES} bytes: {name}')
+        total += size
+        if total > MAX_BATCH_BYTES:
+            raise ValueError(f'Runtime aggregate exceeds {MAX_BATCH_BYTES} bytes at {name}')
+        objects.append((row[1], size))
+    if metadata.read(1):
+        raise ValueError('Unexpected runtime blob metadata')
+
+    requests = b''.join(oid + b'\n' for oid, _ in objects)
+    # Each record adds the ASCII header "blob <size>\n" and one trailing LF.
+    framed_size = total + sum(7 + len(str(size)) for _, size in objects)
+    data = io.BytesIO(git_bytes(source, 'cat-file', '--batch=%(objecttype) %(objectsize)',
+                                requests=requests, max_bytes=framed_size))
+    for name, (_, size) in zip(names, objects):
+        if data.readline() != b'blob %d\n' % size:
+            raise ValueError('Unexpected runtime blob header: ' + name)
+        blob = data.read(size)
+        if len(blob) != size or data.read(1) != b'\n':
+            raise ValueError('Incomplete runtime blob: ' + name)
+        yield name, blob
+    if data.read(1):
+        raise ValueError('Unexpected Git batch output')
+
+
+def stage_review_inputs(source, commit, destination, contract):
+    # The source suite needs CRLF. Give the Disk exporter a separate, unfiltered tree.
+    names = check_review_checkout(source, commit, contract)
+    for name, blob in revision_blobs(source, commit, names):
+        target = destination/name
+        no_links(target)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with target.open('xb') as stream:
+            stream.write(blob)
+
+
+def verify_revision_export(source, commit, snapshot, contract):
+    """Check every exported file against its Git blob, independent of checkout filters."""
+    snapshot = Path(snapshot)
+    check_review_checkout(source, commit, contract)
+    copies = {name: snapshot/name for name in contract['files']}
+    copies[MANIFEST] = snapshot.parent/'source-runtime-contract.json'
+    copies[EXPORTER] = snapshot.parent/'export-runtime.ps1'
+    for name, blob in revision_blobs(source, commit, copies):
+        target = copies[name]
+        no_links(target)
+        if target.read_bytes() != blob:
+            raise ValueError('Runtime copy differs from selected revision: ' + name)

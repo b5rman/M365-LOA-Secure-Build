@@ -9,6 +9,49 @@ def no_links(path):
     path=Path(path).absolute()
     for part in [path,*path.parents]:
         if part.is_symlink() or part.is_junction():raise ValueError('Linked paths are not supported')
+REVIEW={'version':1,'privateSchema':1,'module':'modules/ConsultantReview.psm1'}
+AUDIT_CONNECTION='An internet connection is required when starting an audit.'
+REVIEW_CONNECTION='An internet connection is required for each audit, review validation and Apply.'
+
+def unique_fields(pairs):
+    result={}
+    for key,value in pairs:
+        if key in result:raise ValueError('Duplicate release field: '+key)
+        result[key]=value
+    return result
+
+def validate_guides(files,release):
+    review='capabilities' in release
+    if review:
+        caps=release['capabilities']
+        if (caps!={'consultantReview':REVIEW}
+                or any(type(caps['consultantReview'][key]) is not int for key in ('version','privateSchema'))
+                or release.get('runtime_contract')!='loa-runtime-v2'):
+            raise ValueError('Unsupported review capability')
+    elif release.get('runtime_contract')=='loa-runtime-v2':
+        raise ValueError('Missing review capability')
+    elif release.get('runtime_contract','loa-runtime-v1') not in (
+            'loa-runtime-v1','legacy-0.9.233','legacy-0.9.235'):
+        raise ValueError('Unsupported runtime contract')
+    for name in ('README.md','INSTRUCTIONS.html'):
+        text=files[name].decode('utf-8')
+        for anchor in ('-ConsultantReviewRoot','--validate-review','--apply-review','Review queue',REVIEW_CONNECTION):
+            expected=1 if review else 0
+            if text.count(anchor)!=expected:
+                raise ValueError('Guide disagrees with review capability: '+name)
+        heading='## Licence key required' if name=='README.md' else '<h2 id="licence-key-required">Licence key required</h2>'
+        if text.count(heading)!=1:raise ValueError('Guide licence section changed')
+        if text.count(AUDIT_CONNECTION)!=int(not review):
+            raise ValueError('Guide has inconsistent licence wording: '+name)
+    if review:
+        html=files['INSTRUCTIONS.html'].decode('utf-8')
+        tabs=re.findall(r'<a class="tab-btn[^"]*" href="#([^"]+)"[^>]*>([^<]+)</a>',html)
+        if tabs!=[('overview','Overview'),('prerequisites','Prerequisites'),
+                  ('customer-app-registration','App registration'),('required-enable-power-bi-admin-api-access','Power BI access'),
+                  ('required-import-the-customer-certificate-before-running-an-audit','Certificate'),
+                  ('run','Run audit'),('open-the-reports','Reports'),('licence-key-required','Licence')]:
+            raise ValueError('Guide navigation changed')
+
 def read_base(source):
     source=Path(source);no_links(source);no_links(source.parent/'COMPLETE.json')
     receipt=json.loads((source.parent/'COMPLETE.json').read_text(encoding='utf-8-sig'))
@@ -23,8 +66,10 @@ def read_base(source):
     expected={name:digest(data) for name,data in files.items() if name!='SHA256SUMS.txt'}
     rows=[line.split('  ',1) for line in files['SHA256SUMS.txt'].decode('utf-8').splitlines()]
     if len(rows)!=len(expected) or any(len(r)!=2 for r in rows) or {r[1]:r[0] for r in rows}!=expected:raise ValueError('Release file hashes do not match')
-    release=json.loads(files['RELEASE.json'])
+    release=json.loads(files['RELEASE.json'],object_pairs_hook=unique_fields)
+    if not isinstance(release,dict) or not isinstance(release.get('licensing'),dict):raise ValueError('Invalid release metadata')
     if release.get('product')!='M365-LOA Secure' or release.get('licensing',{}).get('mode')!='online-every-audit' or not re.fullmatch(r'\d+\.\d+\.\d+',release.get('version','')):raise ValueError('Choose a completed licensed Secure release')
+    validate_guides(files,release)
     return files,release,digest(raw)
 
 def prepare(source,out,company,licence_id,key,expires_at,*,reserved=False):
@@ -39,21 +84,23 @@ def prepare(source,out,company,licence_id,key,expires_at,*,reserved=False):
         out.mkdir(parents=True,exist_ok=False)
     metadata={'company':company.strip(),'licenceId':licence_id,'expiresAt':expires_at,'createdUtc':datetime.datetime.now(datetime.timezone.utc).isoformat(),'sourceZipSha256':source_hash,'releaseVersion':release['version']}
     files['LOA-Licence.key']=(key+'\n').encode('utf-8')
+    connection=REVIEW_CONNECTION if 'capabilities' in release else AUDIT_CONNECTION
     for name in ['README.md','INSTRUCTIONS.html']:
         text=files[name].decode('utf-8');anchor='The key is deliberately excluded from the ZIP.'
         if text.count(anchor)!=1:raise ValueError('Customer instructions changed; review company packaging wording')
         if name == 'README.md':
             pattern=r'(## Licence key required\s*\n)[\s\S]*?(?=\n## |\Z)'
-            body='\nKeep the included `LOA-Licence.key` beside `M365-LOA.exe`. An internet connection is required when starting an audit.\n'
+            body=f'\nKeep the included `LOA-Licence.key` beside `M365-LOA.exe`. {connection}\n'
         else:
             pattern=r'(<h2 id="licence-key-required">Licence key required</h2>)[\s\S]*?(?=</section>)'
-            body='\n<p>Keep the included <code>LOA-Licence.key</code> beside <code>M365-LOA.exe</code>. An internet connection is required when starting an audit.</p>\n'
+            body=f'\n<p>Keep the included <code>LOA-Licence.key</code> beside <code>M365-LOA.exe</code>. {connection}</p>\n'
         text,count=re.subn(pattern,lambda m:m.group(1)+body,text)
         if count!=1:raise ValueError('Licence instructions section changed; review company packaging wording')
         text=text.replace('The existing `LICENSE` terms apply.','').replace('<p>The existing <code>LICENSE</code> terms apply.</p>','')
         # Apply the current auditor heading even when packaging an older verified base release.
         text=text.replace('M365 LOA Secure \u2014 colleague edition','M365 License Optimization Assessment')
         files[name]=text.encode('utf-8')
+    validate_guides(files,release)
     # Retain build provenance in the private receipt, not the customer ZIP.
     del files['RELEASE.json']
     del files['LICENSE']

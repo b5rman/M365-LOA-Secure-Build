@@ -2,7 +2,7 @@
 from pathlib import Path
 import hashlib,json,re,uuid
 from runtime_export import export_runtime
-from source_compatibility import no_links
+from source_compatibility import no_links, parse_json
 ROOT=Path(__file__).resolve().parent
 SOURCE=ROOT/'runtime-source'
 DEST=ROOT/'memory-source'
@@ -29,7 +29,8 @@ if (ROOT/'source-runtime-contract.json').is_file():
         DEST.rmdir()
     pending.rename(DEST)
     (ROOT/'memory-manifest.json').write_text(json.dumps(row['files'],indent=2),encoding='utf-8')
-    print(json.dumps({'files':len(row['files']),'runtime_contract':'loa-runtime-v1'}))
+    version=parse_json((ROOT/'source-runtime-contract.json').read_text(encoding='utf-8-sig'))['schemaVersion']
+    print(json.dumps({'files':len(row['files']),'runtime_contract':f'loa-runtime-v{version}'}))
     raise SystemExit(0)
 
 def replace_once(text,old,new):

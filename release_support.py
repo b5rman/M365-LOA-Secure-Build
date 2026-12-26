@@ -1,6 +1,6 @@
 """Source adaptation and verification contracts. Developed entirely by Bruno Vijverman."""
 from pathlib import Path
-import ast, hashlib, io, json, os, re, shutil, struct, subprocess, sys, xml.etree.ElementTree as ET, zipfile
+import ast, hashlib, io, json, os, re, shutil, struct, subprocess, sys, tempfile, xml.etree.ElementTree as ET, zipfile
 from secure_release import ReleaseError, git, read_json, write_json, sha, reject_links
 from release_licence import apply_licence_contract, INPUTS as LICENCE_INPUTS
 from source_compatibility import MANIFEST, EXPORTER, snapshot_contract, legacy_contract
@@ -161,16 +161,26 @@ def prepare_build(tool,source,build,version,commit,pwsh):
     contract_name=contract['contract'] if contract else legacy_contract(tool,commit)
     build.mkdir()
     names=runtime_files(source)
-    original={n:sha(source/n) for n in names}
     for name in TOOLING:
         p=tool/name; reject_links(p); dest=build/name; dest.parent.mkdir(parents=True,exist_ok=True); shutil.copyfile(p,dest)
     # Work on a private runtime copy; source-suite checkout stays pristine.
     snapshot=build/'runtime-source'
-    if contract:
-        shutil.copyfile(source/MANIFEST,build/'source-runtime-contract.json')
-        shutil.copyfile(source/EXPORTER,build/'export-runtime.ps1')
-        export_runtime(source,snapshot,build/'export-runtime.ps1',build/'source-runtime-contract.json','Disk',names,pwsh)
+    def export_disk(inputs):
+        shutil.copyfile(inputs/MANIFEST,build/'source-runtime-contract.json')
+        shutil.copyfile(inputs/EXPORTER,build/'export-runtime.ps1')
+        return export_runtime(inputs,snapshot,build/'export-runtime.ps1',build/'source-runtime-contract.json','Disk',names,pwsh)
+
+    if contract_name=='loa-runtime-v2':
+        from source_compatibility import stage_review_inputs
+        with tempfile.TemporaryDirectory(dir=build) as temp:
+            inputs=Path(temp)
+            stage_review_inputs(source,commit,inputs,contract)
+            original={n:sha(inputs/n) for n in names}
+            receipt=export_disk(inputs)
     else:
+        original={n:sha(source/n) for n in names}
+        if contract:receipt=export_disk(source)
+    if not contract:
         snapshot.mkdir()
         for name in names:
             dest=snapshot/name; dest.parent.mkdir(parents=True,exist_ok=True)
@@ -189,9 +199,18 @@ def prepare_build(tool,source,build,version,commit,pwsh):
     write_json(build/'snapshot-baseline.json',{n:sha(snapshot/n) for n in sorted(names)})
     configuration={'source_commit':commit,'version':version,'scenario_count':count,'runtime_files':len(names),
                    'source_hashes':original,'runtime_contract':contract_name,'tool_sha256':tool_input_hash(tool)}
+    review_capability=contract.get('review_capability') if contract else None
+    if review_capability is not None:
+        if contract_name!='loa-runtime-v2' or receipt['files']!=original or review_capability['module'] not in original:
+            raise ReleaseError('Review capability does not match verified export')
+        from source_compatibility import verify_revision_export
+        verify_revision_export(source,commit,snapshot,contract)
+        configuration['capabilities']={'consultantReview':review_capability}
+    elif contract_name=='loa-runtime-v2':
+        raise ReleaseError('Missing review capability')
     if contract:
-        configuration['runtime_manifest_sha256']=sha(source/MANIFEST)
-        configuration['runtime_exporter_sha256']=sha(source/EXPORTER)
+        configuration['runtime_manifest_sha256']=sha(build/'source-runtime-contract.json')
+        configuration['runtime_exporter_sha256']=sha(build/'export-runtime.ps1')
     write_json(build/'release-input.json',configuration)
     program=build/'launcher/Program.cs'
     if program.read_text().count('TimeSpan.FromMinutes(3)')!=2: raise ReleaseError('Secure three-minute heartbeat contract changed')
@@ -200,7 +219,7 @@ def prepare_build(tool,source,build,version,commit,pwsh):
     replace(program,'Secure edition 2026.11.06 (Windows x64)',f'Secure edition {version} (Windows x64)')
     replace(build/'test_launcher.py',"self.assertIn('2026.11.06',version.stdout)",f"self.assertIn('{version}',version.stdout)")
     apply_unicode_contract(build,tool)
-    configuration['licensing']=apply_licence_contract(tool,build)
+    configuration['licensing']=apply_licence_contract(tool,build,review_capability)
     write_json(build/'release-input.json',configuration)
     csproj=build/'launcher/Launcher.csproj'
     content=csproj.read_text(encoding='utf-8')
@@ -208,7 +227,6 @@ def prepare_build(tool,source,build,version,commit,pwsh):
         content,n=re.subn(fr'<{tag}>[^<]+</{tag}>',f'<{tag}>{value}</{tag}>',content)
         if n!=1: raise ReleaseError('Version metadata contract changed')
     csproj.write_text(content,encoding='utf-8')
-    replace(build/'pack.py','assert len(files)==100',"assert set(files)==set(json.loads((ROOT/'memory-manifest.json').read_text()))")
     for file in ['test-memory-load.ps1','verify-reports.ps1','prepare-verification.py']:
         p=build/file; s=p.read_text(encoding='utf-8'); s=s.replace('-ne 71',f'-ne {count}').replace('expected 71 scenarios',f'expected {count} scenarios').replace('Expected 71 scenarios',f'Expected {count} scenarios'); p.write_text(s,encoding='utf-8')
     replace(build/'prepare-verification.py',"Path(r'D:\\M365-LOA-v2\\tests')","(ROOT.parent/'source/tests')",2)

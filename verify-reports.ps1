@@ -24,14 +24,20 @@ $entryText = Get-Content -LiteralPath "$PackageRoot/Invoke-M365LOA.ps1" -Raw
 # The synthetic harness runs only the report blocks, outside the entry point's
 # module setup. Load the presentation functions used by newer report snapshots.
 if ($entryText.Contains('AssessmentText.psm1')) {
-    if ($global:LoaMemoryFiles) {
+    if ($env:LOA_RUNTIME_HOST -eq 'MemoryV1') {
         Import-LoaMemoryModule 'modules/AssessmentText.psm1'
     } else {
         Import-Module "$PackageRoot/modules/AssessmentText.psm1" -Force -DisableNameChecking
     }
 }
 function Read-Block([string]$Start, [string]$End) {
-    $from = $entryText.IndexOf($Start)
+    $from = $entryText.IndexOf($Start,[StringComparison]::Ordinal)
+    if ($Start -eq '# Customer deliverables.' -and
+        ($from -lt 0 -or $entryText.LastIndexOf($Start,[StringComparison]::Ordinal) -ne $from -or
+         $entryText.IndexOf($End,[StringComparison]::Ordinal) -le $from -or
+         $entryText.LastIndexOf($End,[StringComparison]::Ordinal) -ne $entryText.IndexOf($End,[StringComparison]::Ordinal))) {
+        throw 'Customer report markers must occur once, in order.'
+    }
     $to = $entryText.IndexOf($End, $from)
     if ($from -lt 0 -or $to -lt 0) { throw "Missing verification anchor: $Start" }
     # ScriptBlock.Create has no file path; point its automatic root references at the actual package.
@@ -97,9 +103,16 @@ function Invoke-SyntheticRun([switch]$OmitWorkbook, [switch]$SkipHeatmap) {
     $mainCsvPath = Join-Path $OutputFolder "M365_LicenseOptimization_$ts.csv"
     $userRows | Export-Csv -LiteralPath $mainCsvPath -NoTypeInformation
     $summaryRows | Export-Csv -LiteralPath (Join-Path $OutputFolder "M365_ExecutiveSummary_$ts.csv") -NoTypeInformation
-    if (-not $OmitWorkbook) { . $xlsxBlock }
-    $NoHeatmap = [bool]$SkipHeatmap
+    $WordStyle = 'Classic'
     $ReportPeriod = 'D30'
+    if (-not $OmitWorkbook) {
+        . $xlsxBlock
+        if ($entryText.Contains('$secureOutput.ReportSnapshot=$_reportView')) {
+            if ($null -eq $_reportView) { throw 'Report snapshot missing' }
+            $secureOutput.ReportSnapshot=$_reportView
+        }
+    }
+    $NoHeatmap = [bool]$SkipHeatmap
     $tenantDisplayName = 'Synthetic Test Tenant'
     . $reportsBlock
     [pscustomobject]@{
@@ -114,6 +127,10 @@ $first = Invoke-SyntheticRun
 if ($first.Errors.Count -ne 0) { throw ($first.Errors -join '; ') }
 $files = @(Get-ChildItem -LiteralPath $first.Deliverables -File)
 if ($files.Count -ne 3) { throw "Expected three deliverables, got $($files.Count)" }
+if (@(Get-ChildItem -LiteralPath $first.RunFolder -Recurse -Force |
+      Where-Object Name -Match 'ConsultantReview|receipt\.json|manifest\.json|private-review').Count) {
+    throw 'Ordinary customer report generation created private review state.'
+}
 $htmlFile = @($files | Where-Object Extension -EQ '.html')[0]
 $xlsxFile = @($files | Where-Object Extension -EQ '.xlsx')[0]
 $html = Get-Content -LiteralPath $htmlFile.FullName -Raw

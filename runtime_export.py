@@ -14,7 +14,7 @@ def export_runtime(source,destination,exporter,manifest,mode,expected,pwsh=None)
     result=subprocess.run([executable,'-NoProfile','-NonInteractive','-File',str(exporter),'-SourceRoot',str(source),'-OutputDirectory',str(destination),'-Mode',mode,'-ContractPath',str(manifest)],capture_output=True,text=True,encoding='utf-8',errors='strict',timeout=180,creationflags=subprocess.CREATE_NO_WINDOW if os.name=='nt' else 0)
     if result.returncode:raise ValueError('Source runtime export failed: '+result.stderr.strip()[-2000:])
     row=parse_json(result.stdout)
-    if type(row.get('schemaVersion')) is not int or row['schemaVersion']!=1 or row.get('mode')!=mode or not isinstance(row.get('files'),dict):raise ValueError('Invalid source runtime export receipt')
+    if not isinstance(row,dict) or type(row.get('schemaVersion')) is not int or row['schemaVersion']!=1 or row.get('mode')!=mode or not isinstance(row.get('files'),dict):raise ValueError('Invalid source runtime export receipt')
     files=row['files']
     if set(files)!=set(expected):raise ValueError('Runtime export membership mismatch')
     actual=set()
