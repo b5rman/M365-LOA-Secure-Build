@@ -1,6 +1,6 @@
 """Read-only compatibility checks against immutable LOA Git revisions."""
 from pathlib import Path, PurePosixPath
-import json, os, re, subprocess
+import io, json, os, re, subprocess
 
 MANIFEST='packaging/loa-runtime-contract.json'
 EXPORTER='tools/Export-LoaRuntime.ps1'
@@ -128,12 +128,12 @@ def snapshot_contract(source):
     return validate_manifest(doc,available)
 
 
-def git_bytes(source,*args):
+def git_bytes(source,*args,requests=None):
     env=os.environ.copy()
     for key in ('GIT_DIR','GIT_WORK_TREE','GIT_INDEX_FILE','GIT_COMMON_DIR'):env.pop(key,None)
-    result=subprocess.run(['git','--no-replace-objects','-C',str(source),*args],capture_output=True,timeout=60,env=env,creationflags=subprocess.CREATE_NO_WINDOW if os.name=='nt' else 0)
+    result=subprocess.run(['git','--no-replace-objects','-C',str(source),*args],input=requests,capture_output=True,timeout=60,env=env,creationflags=subprocess.CREATE_NO_WINDOW if os.name=='nt' else 0)
     if result.returncode:raise ValueError('Could not read selected source revision from Git')
-    if len(result.stdout)>16*1024*1024:raise ValueError('Source metadata exceeds supported size')
+    if requests is None and len(result.stdout)>16*1024*1024:raise ValueError('Source metadata exceeds supported size')
     return result.stdout
 
 
@@ -171,22 +171,59 @@ def check_revision(source,commit,tool):
     return result
 
 
-def verify_revision_export(source, commit, snapshot, contract):
-    """Bind the byte-for-byte Disk export to the selected Git checkout before packaging."""
-    source, snapshot = Path(source), Path(snapshot)
+def check_review_checkout(source, commit, contract):
+    """Validate the test checkout before reading the selected revision's raw blobs."""
+    source = Path(source)
     selected = check_revision(source, commit, Path(__file__).parent)
     if not selected['compatible'] or selected['contract'] != 'loa-runtime-v2':
         raise ValueError('Selected revision lacks a supported review contract')
     manifest = parse_json(git_bytes(source, 'show', commit + ':' + MANIFEST).decode('utf-8-sig'))
     if manifest != contract['manifest'] or contract != snapshot_contract(source):
         raise ValueError('Selected review contract changed')
+    names = [*contract['files'], MANIFEST, EXPORTER]
+    if git_bytes(source, 'diff', '--no-ext-diff', '--name-only', commit, '--', *names):
+        raise ValueError('Runtime checkout differs from selected revision')
+    return names
+
+
+def revision_blobs(source, commit, names):
+    # One Git process per pass. Batch responses are ordered and length-prefixed,
+    # so binary bytes and embedded newlines never act as record delimiters.
+    requests = ''.join(f'{commit}:{safe_path(name)}\n' for name in names).encode('utf-8')
+    data = io.BytesIO(git_bytes(source, 'cat-file', '--batch=%(objecttype) %(objectsize)', requests=requests))
+    for name in names:
+        header = re.fullmatch(rb'blob ([0-9]+)\n', data.readline())
+        if not header:
+            raise ValueError('Missing runtime blob: ' + name)
+        size = int(header[1])
+        blob = data.read(size)
+        if len(blob) != size or data.read(1) != b'\n':
+            raise ValueError('Incomplete runtime blob: ' + name)
+        yield name, blob
+    if data.read(1):
+        raise ValueError('Unexpected Git batch output')
+
+
+def stage_review_inputs(source, commit, destination, contract):
+    # The source suite needs CRLF. Give the Disk exporter a separate, unfiltered tree.
+    names = check_review_checkout(source, commit, contract)
+    for name, blob in revision_blobs(source, commit, names):
+        target = destination/name
+        no_links(target)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with target.open('xb') as stream:
+            stream.write(blob)
+
+
+def verify_revision_export(source, commit, snapshot, contract):
+    """Check every exported file against its Git blob, independent of checkout filters."""
+    snapshot = Path(snapshot)
+    check_review_checkout(source, commit, contract)
     copies = {name: snapshot/name for name in contract['files']}
     copies[MANIFEST] = snapshot.parent/'source-runtime-contract.json'
     copies[EXPORTER] = snapshot.parent/'export-runtime.ps1'
-    # Git applies the clone's CRLF policy. The copied bytes must still match exactly.
-    if git_bytes(source, 'diff', '--no-ext-diff', '--name-only', commit, '--', *copies):
-        raise ValueError('Runtime checkout differs from selected revision')
-    for name, target in copies.items():
+    for name, blob in revision_blobs(source, commit, copies):
+        target = copies[name]
         no_links(target)
-        if target.read_bytes() != (source/name).read_bytes():
+        if target.read_bytes() != blob:
             raise ValueError('Runtime copy differs from selected revision: ' + name)

@@ -30,6 +30,9 @@ def validate_guides(files,release):
             raise ValueError('Unsupported review capability')
     elif release.get('runtime_contract')=='loa-runtime-v2':
         raise ValueError('Missing review capability')
+    elif release.get('runtime_contract','loa-runtime-v1') not in (
+            'loa-runtime-v1','legacy-0.9.233','legacy-0.9.235'):
+        raise ValueError('Unsupported runtime contract')
     for name in ('README.md','INSTRUCTIONS.html'):
         text=files[name].decode('utf-8')
         for anchor in ('-ConsultantReviewRoot','--validate-review','--apply-review','Review queue',REVIEW_CONNECTION):

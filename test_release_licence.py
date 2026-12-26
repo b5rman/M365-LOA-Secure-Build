@@ -82,10 +82,27 @@ def check_guide(test,path,review,included):
     test.assertLess(reports.index('M365_RemediationPlan'),reports.index('<h3'))
     if review:
         test.assertIn(r'&lt;Destination&gt;\&lt;version&gt;\deliverables',page)
-        test.assertLess(page.index('double-click'),page.index('-ConsultantReviewRoot'))
+        sentence='Double-clicking leaves review off.'
+        test.assertEqual(page.count(sentence),1)
+        test.assertLess(page.index(sentence),page.index('-ConsultantReviewRoot'),'Review-off guidance must precede opt-in')
         test.assertLess(page.index('-ConsultantReviewRoot'),page.index('<h2 id="open-the-reports"'))
 
 class LicenceReleaseTests(unittest.TestCase):
+    def test_review_instruction_must_precede_opt_in_command(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path=guide_zip(Path(temp),True)
+            check_guide(self,path,True,False)
+            with zipfile.ZipFile(path) as archive:
+                files={name:archive.read(name) for name in archive.namelist()}
+            key='M365-LOA-Secure/INSTRUCTIONS.html'
+            sentence=b'Double-clicking leaves review off.'
+            self.assertEqual(files[key].count(sentence),1)
+            files[key]=files[key].replace(sentence,b'').replace(b'</body>',sentence+b'</body>')
+            with zipfile.ZipFile(path,'w') as archive:
+                for name,data in files.items():archive.writestr(name,data)
+            with self.assertRaisesRegex(AssertionError,'Review-off guidance must precede opt-in'):
+                check_guide(self,path,True,False)
+
     def test_gate_precedes_runtime_and_fixture_bypass_is_build_only(self):
         with tempfile.TemporaryDirectory() as temp:
             tool,build=guide_fixture(temp)

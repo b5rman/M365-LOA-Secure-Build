@@ -120,6 +120,15 @@ function node { $args | ConvertTo-Json -Compress; $global:LASTEXITCODE=0 }
             check_guide(self,result['pendingZip'],review,True)
             with self.assertRaises(ValueError):
                 validate_guides(files,dict(release,capabilities={'consultantReview':{'version':2}}))
+            if not review:
+                validate_guides(files,{})
+                registry=Path(__file__).resolve().parents[1]/'release-assets/legacy-contracts.json'
+                versions=json.loads(registry.read_bytes())['commits'].values()
+                for value in ['loa-runtime-v1']+['legacy-'+row['version'] for row in versions]:
+                    validate_guides(files,{'runtime_contract':value})
+                for value in ('loa-runtime-v3','legacy-0.9.999',None,'',[],{}):
+                    with self.subTest(contract=value),self.assertRaisesRegex(ValueError,'contract'):
+                        validate_guides(files,{'runtime_contract':value})
             if review:
                 with self.assertRaises(ValueError):
                     validate_guides(files,{'runtime_contract':'loa-runtime-v1'})

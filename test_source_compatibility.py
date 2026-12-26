@@ -409,6 +409,10 @@ class ConsultantReviewContractTests(unittest.TestCase):
 
         fixture.doc, fixture.names = candidate, paths
         fixture.write_tree()
+        module = fixture.root/checked['review_capability']['module']
+        module.write_bytes(b'# fixture\n')
+        fixture.git('init','-q')
+        fixture.git('config','core.autocrlf','true')
         commit = fixture.commit()
         self.assertEqual(contract.check_revision(fixture.root, commit, Path(__file__).parent)['contract'],
                          'loa-runtime-v2')
@@ -429,6 +433,17 @@ class ConsultantReviewContractTests(unittest.TestCase):
             contract.verify_revision_export(fixture.root, commit, snapshot, checked)
         (fixture.root/name).write_bytes(original)
         (snapshot/name).write_bytes(original)
+        contract.verify_revision_export(fixture.root, commit, snapshot, checked)
+        module.write_bytes(b'# fixture\r\n')
+        self.assertEqual(fixture.git('diff','--name-only',commit,'--',name),'')
+        (snapshot/name).write_bytes(module.read_bytes())
+        with self.assertRaisesRegex(ValueError,'Runtime copy differs'):
+            contract.verify_revision_export(fixture.root, commit, snapshot, checked)
+        inputs = fixture.root/'build/inputs'
+        contract.stage_review_inputs(fixture.root, commit, inputs, checked)
+        self.assertEqual((inputs/name).read_bytes(),original)
+        self.assertEqual(module.read_bytes(),b'# fixture\r\n')
+        shutil.copyfile(inputs/name, snapshot/name)
         contract.verify_revision_export(fixture.root, commit, snapshot, checked)
 
 if __name__=='__main__':unittest.main()

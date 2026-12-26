@@ -1,6 +1,6 @@
 """Source adaptation and verification contracts. Developed entirely by Bruno Vijverman."""
 from pathlib import Path
-import ast, hashlib, io, json, os, re, shutil, struct, subprocess, sys, xml.etree.ElementTree as ET, zipfile
+import ast, hashlib, io, json, os, re, shutil, struct, subprocess, sys, tempfile, xml.etree.ElementTree as ET, zipfile
 from secure_release import ReleaseError, git, read_json, write_json, sha, reject_links
 from release_licence import apply_licence_contract, INPUTS as LICENCE_INPUTS
 from source_compatibility import MANIFEST, EXPORTER, snapshot_contract, legacy_contract
@@ -161,16 +161,26 @@ def prepare_build(tool,source,build,version,commit,pwsh):
     contract_name=contract['contract'] if contract else legacy_contract(tool,commit)
     build.mkdir()
     names=runtime_files(source)
-    original={n:sha(source/n) for n in names}
     for name in TOOLING:
         p=tool/name; reject_links(p); dest=build/name; dest.parent.mkdir(parents=True,exist_ok=True); shutil.copyfile(p,dest)
     # Work on a private runtime copy; source-suite checkout stays pristine.
     snapshot=build/'runtime-source'
-    if contract:
-        shutil.copyfile(source/MANIFEST,build/'source-runtime-contract.json')
-        shutil.copyfile(source/EXPORTER,build/'export-runtime.ps1')
-        receipt=export_runtime(source,snapshot,build/'export-runtime.ps1',build/'source-runtime-contract.json','Disk',names,pwsh)
+    def export_disk(inputs):
+        shutil.copyfile(inputs/MANIFEST,build/'source-runtime-contract.json')
+        shutil.copyfile(inputs/EXPORTER,build/'export-runtime.ps1')
+        return export_runtime(inputs,snapshot,build/'export-runtime.ps1',build/'source-runtime-contract.json','Disk',names,pwsh)
+
+    if contract_name=='loa-runtime-v2':
+        from source_compatibility import stage_review_inputs
+        with tempfile.TemporaryDirectory(dir=build) as temp:
+            inputs=Path(temp)
+            stage_review_inputs(source,commit,inputs,contract)
+            original={n:sha(inputs/n) for n in names}
+            receipt=export_disk(inputs)
     else:
+        original={n:sha(source/n) for n in names}
+        if contract:receipt=export_disk(source)
+    if not contract:
         snapshot.mkdir()
         for name in names:
             dest=snapshot/name; dest.parent.mkdir(parents=True,exist_ok=True)
@@ -199,8 +209,8 @@ def prepare_build(tool,source,build,version,commit,pwsh):
     elif contract_name=='loa-runtime-v2':
         raise ReleaseError('Missing review capability')
     if contract:
-        configuration['runtime_manifest_sha256']=sha(source/MANIFEST)
-        configuration['runtime_exporter_sha256']=sha(source/EXPORTER)
+        configuration['runtime_manifest_sha256']=sha(build/'source-runtime-contract.json')
+        configuration['runtime_exporter_sha256']=sha(build/'export-runtime.ps1')
     write_json(build/'release-input.json',configuration)
     program=build/'launcher/Program.cs'
     if program.read_text().count('TimeSpan.FromMinutes(3)')!=2: raise ReleaseError('Secure three-minute heartbeat contract changed')
