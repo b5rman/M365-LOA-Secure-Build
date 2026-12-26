@@ -118,6 +118,8 @@ Double-click **`M365-LOA.exe`** in the extracted customer folder. Type **1** for
 - **Already completed an assessment?** Choose **2** to continue. See [Consultant review](#consultant-review).
 
 Use the Windows account that imported the certificate. Keep one extracted folder per customer. Keep the folder and customer connection file in place so LOA can find your reviews again.
+
+For automation, pass an explicit argument such as `-OutputProfile Secure` to skip the menu and workbook. To change the wait limit, see `M365-LOA.exe --help`.
 <!-- end-review-run -->
 <!-- review-legacy -->
 Sign in to Windows as the account used for the certificate import. In **File Explorer**, open the customer's extracted LOA folder and **double-click `M365-LOA.exe`**.
@@ -174,12 +176,13 @@ Check the results and any open questions. Enter **Y** to generate updated report
 | Conflicting or restricted evidence | Stop and consult the assessment owner before sharing. |
 | Updated reports published | Open the new folder printed in the console. The original reports are preserved. |
 
-Never send the private folder, workbook, notes, receipts or working files. Keep them restricted and follow the agreed retention period.
+Keep the folder paths printed by LOA. Paste a path into the File Explorer address bar to reopen it. Never send the private folder, workbook, notes, receipts or working files. Keep them restricted and follow the agreed retention period.
 <!-- end-review-reports -->
 
 ## Open the reports
 
 **Share only the three files from one checked version.**
+
 <!-- review-published -->
 If you generated updated reports, use the new folder printed after publication. Keep the originals.
 <!-- end-review-published -->

@@ -128,17 +128,25 @@ internal static partial class Program
         Console.WriteLine("  Q  Exit\n");
         while (true)
         {
-            switch (Prompt("Choose 1, 2, 3, 4 or Q: ")?.ToUpperInvariant())
+            string? choice = Prompt("Choose 1, 2, 3, 4 or Q: ")?.ToUpperInvariant();
+            try
             {
-                case "1":
-                    string root = getRoot();
-                    Console.WriteLine("Private reviews for this package: " + root);
-                    Console.WriteLine("Keep the private folder shown at completion. Share only the three customer reports.");
-                    return run(["-ConsultantReviewRoot", root]);
-                case "2": return ContinueReview(getRoot, run);
-                case "3": return run(["--check"]);
-                case "4": return run(["-OutputProfile", "Secure"]);
-                case null: case "Q": return 0;
+                switch (choice)
+                {
+                    case "1":
+                        string root = getRoot();
+                        Console.WriteLine("Private reviews for this package: " + root);
+                        Console.WriteLine("Keep the private folder shown at completion. Share only the three customer reports.");
+                        return run(["-ConsultantReviewRoot", root]);
+                    case "2": return ContinueReview(getRoot, run);
+                    case "3": return run(["--check"]);
+                    case "4": return run(["-OutputProfile", "Secure"]);
+                    case null: case "Q": return 0;
+                }
+            }
+            catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or JsonException)
+            {
+                Console.Error.WriteLine("Check the original connection file and local review storage. Choose again or press Q to exit.");
             }
         }
     }
@@ -174,6 +182,7 @@ internal static partial class Program
         string destination = root + "-reviewed-" + selected.Name;
         Console.WriteLine("Checking " + Path.Combine(folder, "ConsultantReview.xlsx"));
         int validation = run(["--validate-review", "-ConsultantReviewFolder", folder]);
+        if (validation == 130) return validation;
         if (validation != 0)
         {
             Console.WriteLine(validation == 2
@@ -205,7 +214,7 @@ internal static partial class Program
         }
         if (root != getRoot()) throw new IOException("Customer changed. Reopen the original package.");
         int status = run(apply);
-        if (status != 0)
+        if (status != 0 && status != 130)
             Console.WriteLine("Check the result before sharing. For a previous confirmed answer use C. For an interrupted update contact internal support.");
         return status;
     }
@@ -213,7 +222,7 @@ internal static partial class Program
     public static int Main(string[] args)
     {
         // Capture ownership before PowerShell joins the console.
-        bool keepConsoleOpen = args.Length == 0 && OwnsConsole();
+        bool keepConsoleOpen = args.Length == 0 && Environment.UserInteractive && OwnsConsole();
         Console.CancelKeyPress += (_, e) => { cancelled = true; e.Cancel = true; };
         try
         {
@@ -265,6 +274,8 @@ internal static partial class Program
                 if (reviewEnabled)
                 {
                     Console.WriteLine("Double-click the EXE for the assessment and review menu.");
+                    Console.WriteLine("Unattended assessment without review: M365-LOA.exe -OutputProfile Secure");
+                    Console.WriteLine("Optional audit-log wait: -AuditLogWaitMinutes 1..180 (default 90)");
                     Console.WriteLine("Audit with private review: -ConsultantReviewRoot <path>");
                     Console.WriteLine("--validate-review -ConsultantReviewFolder <path>");
                     Console.WriteLine("--apply-review -ConsultantReviewFolder <path> -Destination <path> [-SupersedeRevision <int> -CorrectionReason <text>]");

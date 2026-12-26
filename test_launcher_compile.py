@@ -87,6 +87,7 @@ Test-Choice "bad`n1" 0 "-ConsultantReviewRoot|$root"
 Test-Choice '3' 0 '--check'
 Test-Choice '4' 0 '-OutputProfile|Secure'
 Test-Choice "2`n2`nq" 0 ''
+Test-Choice "2`n1`ny" 130 $validate 130
 Test-Choice "2`n1`ny" 2 $validate 2
 Test-Choice "2`n1`ny" 1 $validate 1
 Test-Choice "2`n1`nn" 0 $validate
