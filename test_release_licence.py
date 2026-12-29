@@ -70,7 +70,9 @@ def check_guide(test,path,review,included):
         for name in ('OptimizationHeatmap_<timestamp>.html','LicenseAssessment_<timestamp>.xlsx','RemediationPlan_<timestamp>.html'):
             test.assertIn('M365_'+name,text)
         for marker in ('Start new assessment','Continue an existing review','Review queue',
-                       'ConsultantReview.xlsx','Never send the private folder'):
+                       'ConsultantReview.xlsx','Never send the private folder',
+                       'Group match code','Known evidence',"Read-Host 'Archived group object ID'",
+                       'GetBytes("$run/$id")','.Substring(0,32).ToLowerInvariant()'):
             test.assertEqual(text.count(marker),int(review),marker)
         for command in ('--apply-review','--validate-review','-ConsultantReviewRoot'):
             test.assertNotIn(command,text)
