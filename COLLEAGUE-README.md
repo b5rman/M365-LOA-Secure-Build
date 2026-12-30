@@ -150,13 +150,37 @@ Choose a whole number from 1 to 180 minutes. This setting applies only to audit-
 <!-- review-reports -->
 ## Consultant review
 
-**Ready to share the original reports?** Skip this step and go to [Customer reports](#open-the-reports). Use review when you have additional evidence to record.
+If there are no questions or you have no further evidence, check the [customer reports](#open-the-reports) and any collection warnings. A **Review** label does not always have a workbook question. If you know of a conflict, consult the assessment owner before sharing any version.
 
 ### 1. Complete the private workbook
 
-Look for **Private consultant workbook** in the console. Open **`ConsultantReview.xlsx`** at that location. Keep it on this PC. Use the **Review queue** sheet. For each question you can verify, fill in **Answer**, **Verified date**, **Source category** and **Source reference**. Leave uncertain answers open. If the evidence contradicts the assessment, use the dispute option under **Disposition**.
+Look for **Private consultant workbook** in the console. Open **`ConsultantReview.xlsx`** at that location. Keep it on this PC. Use the yellow cells on **Review queue**. Record only what the evidence establishes for that account during the audit period. Use plain text, up to 500 characters per field and 120 for **Source reference**. Do not start a line with `=`, `+`, `@` or `-`.
+
+- **Confirmed** — choose **Yes** or **No** in **Answer**. Set **Disposition** to **Run period**. Enter the actual **Verified date** as **yyyy-MM-dd**, from the audit date through today. Select **Source category**, give a **Source reference** and describe the evidence in **Private note** (at least three characters).
+- **Pending** — leave the answer and evidence fields blank. To explain a gap, choose **Needs more evidence** and give the reason in **Private note**.
+- **Conflicting evidence** — if the evidence contradicts the assessment or could change the action, protection or amount, use the dispute option under **Disposition**. Stop and consult the assessment owner before sharing. A workbook answer cannot change licences, savings or compliance charges.
 
 For example, ask the telephone administrator whether an external provider handles calls for an account. Record the answer and how you verified it. This clarifies routing. Other telephone requirements still need checking.
+
+#### When you see an Investigations sheet
+
+One investigation can cover several accounts. On **Investigations**, find the **Policy** and **Exclusion group** codes. Filter the queue’s **Known evidence** column for that pair. The **Investigations** sheet is read-only. The account count includes **Held** rows, which cannot be answered. Answer each eligible account separately.
+
+The audit does not archive exclusion lists. Use the exclusion list from a policy record dated to the audit. Open PowerShell 7.7 in the original private run folder printed by the assessment, alongside the workbook. Keep the original folder name and location. Run this offline command for each candidate group and enter its object ID when prompted.
+
+~~~powershell
+& { $run = (Get-Item -LiteralPath .).Name; $id = [guid]::Empty; if ($run -cnotmatch '^[0-9a-f]{32}$' -or !(Test-Path -LiteralPath './manifest.json' -PathType Leaf)) { Write-Warning 'Open the original private run folder.' } elseif ([guid]::TryParse((Read-Host 'Archived group object ID'), [ref]$id) -and $id -ne [guid]::Empty) { [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes("$run/$id"))).Substring(0,32).ToLowerInvariant() } else { Write-Warning 'Check the group object ID.' } }
+~~~
+
+Compare the result with **Group match code**. A match identifies the group for this audit only. It cannot establish membership. A code from a different run or a separate diagnostic cannot be used here.
+
+For each account, use dated evidence of direct and nested membership on the audit date. In **Source category**, select **Administrator** or **Service record** to match the evidence. Record the verification date and private reference.
+
+- **No** confirms only that the account was outside this group. Licence coverage remains open.
+- **Yes** requires reconciliation. It blocks updated reports for the entire run. Check the compliance charge with the assessment owner before sharing.
+- Leave the question **Pending** if the group cannot be matched or membership on the audit date cannot be established. Current membership alone is insufficient.
+
+If you entered **Yes** by mistake and validation stopped, correct the entry in the private workbook. To reopen the question, set **Status** to **Pending** and clear **Answer**, **Verified date**, **Source category**, **Source reference**, **Private note** and **Disposition**. Save, close and validate again. Never clear a genuine conflict to publish reports. If the previous answer was already accepted, follow the correction procedure below.
 
 **Save the workbook and close Excel.** Saving alone leaves the reports unchanged.
 
@@ -166,17 +190,20 @@ Double-click the same EXE with the same Windows account. Choose **2** for **Cont
 
 ### 3. Generate updated reports
 
-Check the results and any open questions. Enter **Y** to generate updated reports, or press **Enter** to cancel. To correct a previously confirmed answer, choose **C**, enter the current revision and a brief reason without customer details, then confirm with **Y**.
+Check the results and any open questions. Enter **Y** to generate updated reports, or press **Enter** to cancel.
+
+To change an accepted **Confirmed** or **Not applicable** entry, edit the refreshed workbook first, save, close and validate again. Choose **C**, enter the current revision and a reason of 3 to 500 characters without customer details or a leading dash, then confirm with **Y**.
 
 | What you see | What to do |
 | --- | --- |
-| No questions or no changes | Check the original or last published reports for collection warnings. |
+| No questions, no changes or a decision recorded without new reports | Check the original or last published reports for collection warnings. |
 | No workbook or review listed | Check the Windows account, extracted folder and original run messages. Contact internal support if the workbook was unavailable. |
+| Validation failed after switching versions | Use the original trusted package, pricing file and Windows account. If the matching package cannot complete the review, preserve the original audit and ask the assessment owner about a fresh assessment. Never copy answers between runs. |
 | Validation failed | Close Excel and retry with the matching package. For an interrupted update, keep the files intact and contact internal support. |
-| Conflicting or restricted evidence | Stop and consult the assessment owner before sharing. |
+| Conflicting or restricted evidence | Stop and consult the assessment owner before sharing. Reconcile any material dispute and withdraw affected copies already sent. |
 | Updated reports published | Open the new folder printed in the console. The original reports are preserved. |
 
-Keep the folder paths printed by LOA. Paste a path into the File Explorer address bar to reopen it. Never send the private folder, workbook, notes, receipts or working files. Keep them restricted and follow the agreed retention period.
+Keep the original trusted package, pricing file, private record and folder paths printed by LOA for unfinished reviews. Paste a path into the File Explorer address bar to reopen it. Never send the private folder, workbook, notes, receipts or working files. Keep them restricted and follow the agreed retention period.
 <!-- end-review-reports -->
 
 ## Open the reports
